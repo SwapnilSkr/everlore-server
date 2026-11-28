@@ -299,7 +299,7 @@ await check('(c,f) same text gives identical metadata; zero is the exact non-str
   assert.deepEqual(snapshotLLMUsage().map(u => u.streamed), [true, false])
 })
 
-await check('gpt host pin: primary and hedge both go to OpenAI only', [
+await check('gpt host pin: a gpt-4o-mini primary and hedge both go to OpenAI only', [
   { events: [text(H + 20, '{}'), end(H + 30)] },
   { events: [text(10, '{}'), end(20)] },
 ], async ({ clock, calls }) => {
@@ -314,6 +314,26 @@ await check('gpt host pin: primary and hedge both go to OpenAI only', [
   await clock.to(H + 10)
   assert.equal(calls.length, 2)
   assert.deepEqual(calls[1].params.provider, pinned, 'hedge goes to OpenAI only')
+  await clock.to(H + 21)
+  await result
+})
+
+await check('gpt host order: a luna hedge starts on the other host', [
+  { events: [text(H + 20, '{}'), end(H + 30)] },
+  { events: [text(10, '{}'), end(20)] },
+], async ({ clock, calls }) => {
+  const result = callLLM({
+    model: 'gpt-6-luna', messages: [], responseSchema: {},
+    firstTokenHedge: { delayMs: H, lostPurpose: 'choice_metadata_hedge_lost' },
+  })
+  await clock.to(H - 1)
+  assert.equal(calls.length, 1)
+  const hosts = ['Amazon Bedrock', 'OpenAI']
+  const route = { only: hosts, ignore: ['Azure'], allow_fallbacks: true, require_parameters: true }
+  assert.deepEqual(calls[0].params.provider, { order: hosts, ...route }, 'primary asks Bedrock first')
+  await clock.to(H + 10)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1].params.provider, { order: ['OpenAI', 'Amazon Bedrock'], ...route }, 'hedge asks OpenAI first')
   await clock.to(H + 21)
   await result
 })
@@ -565,6 +585,8 @@ if (!process.argv.includes('--no-bites') && !failed) {
     { name: 'first token clock', file: 'worker/lib/metadata-extractor.ts', before: 'opts?.onChoiceFirstToken?.(Date.now() - startedAt, winner)', after: 'opts?.onChoiceFirstToken?.(0, winner)', expected: 'FAIL (a)' },
     { name: 'SDK retries', before: 'maxRetries: 0,\n    })', after: 'maxRetries: 2,\n    })', expected: 'FAIL (b,d)' },
     { name: 'overall timeout after first token', before: 'timeoutMs}ms`)), timeoutMs)', after: 'timeoutMs}ms`)), timeoutMs * 2)', expected: 'FAIL 90s overall deadline applies after first token' },
+    { name: 'gpt hedge not rotated', before: "...(label === 'hedge' ? { structuredHostShift: 1 } : {})", after: '', expected: 'FAIL gpt host order: a luna hedge starts on the other host' },
+    { name: 'gpt rotation ignored', before: 'order: rotatedHostOrder(hosts, prose ? 0 : structuredHostShift),', after: 'order: [...hosts],', expected: 'FAIL gpt host order: a luna hedge starts on the other host' },
     { name: 'default knob', file: 'src/config/env.ts', before: "CHOICE_HEDGE_MS: '1500'", after: "CHOICE_HEDGE_MS: '1501'", expected: 'FAIL (h)' },
   ]
   const root = fileURLToPath(new URL('../', import.meta.url))

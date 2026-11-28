@@ -187,6 +187,21 @@ const goodJson = '{"ok": true}'
       { order: ['OpenAI'], only: ['OpenAI'], ignore: ['Azure'], allow_fallbacks: false, require_parameters: true })
   })
 }
+// A luna pass has two hosts: a cut at Bedrock gets its second try on OpenAI.
+{
+  const result = await run([
+    { content: cutJson, finish: 'content_filter', provider: 'Amazon Bedrock' },
+    { content: goodJson, finish: 'stop', provider: 'OpenAI' },
+  ], { model: 'gpt-6-luna' })
+  check('a cut at Bedrock on a gpt-6-luna pass is retried on OpenAI', () => {
+    assert.equal(result.error, undefined)
+    assert.equal(result.value, goodJson)
+    assert.equal(result.calls.length, 2)
+    const hosts = { order: ['Amazon Bedrock', 'OpenAI'], only: ['Amazon Bedrock', 'OpenAI'], ignore: ['Azure'], allow_fallbacks: true, require_parameters: true }
+    assert.deepEqual(result.calls[0].params.provider, hosts)
+    assert.deepEqual(result.calls[1].params.provider, { ...hosts, ignore: ['Azure', 'Amazon Bedrock'] })
+  })
+}
 check('a retry body exists only while an allowed host is left', () => {
   const pinned = { model: 'm', provider: { only: ['OpenAI'], ignore: ['Azure'] } }
   assert.equal(contentFilterRetryParams(pinned, 'OpenAI'), null)

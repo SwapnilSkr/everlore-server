@@ -68,17 +68,37 @@ const NARRATION_HOST_RULES: Record<string, { order?: readonly string[]; ignore?:
   'meta-llama/llama-4-maverick': { order: ['Parasail', 'DigitalOcean'], ignore: ['Google'] },
 }
 
-/** Every gpt model runs on OpenAI's own host and nowhere else (owner,
- * 2026-11-28: Azure is banned for good). Prose and structured, primary,
- * hedge and retry alike. Why: on gpt-4o-mini Azure cut 6 of 9 adult memory
- * replies to OpenAI's 0 (2026-11-24), and on gpt-6-luna 27 of 181 codex
- * replies; an `order` with fallbacks still put two thirds of gpt-4o-mini calls
- * on Azure over the 30 days to 2026-11-28. `only` with no fallbacks is the
- * only form that cannot land elsewhere. Cost: gpt-6-luna codex replies were
- * p50 5.3 s on Amazon Bedrock and about 12 s on OpenAI (6 calls); codex
- * extraction runs after the turn, so no player waits on it. */
-export const OPENAI_ONLY_HOST = 'OpenAI'
+/** gpt models run only on OpenAI's own host and Amazon Bedrock; Azure is
+ * banned for good (owner, 2026-11-28: "I told you to ban Azure, not AWS
+ * Bedrock"). Why Azure: on gpt-4o-mini it cut 6 of 9 adult memory replies to
+ * OpenAI's 0 (2026-11-24), on gpt-6-luna 27 of 181 codex replies, and an
+ * `order` with fallbacks still put two thirds of gpt-4o-mini calls on it over
+ * the 30 days to 2026-11-28. `only` is the form that cannot land elsewhere.
+ * Order: OpenAI first with Bedrock as the backup, except the luna models,
+ * where Bedrock is twice as fast (gpt-6-luna codex, prod 30 days: Bedrock
+ * p50 5.3 s / p90 9.2 s over 648 calls, OpenAI about 12 s). OpenRouter lists
+ * gpt-4o-mini on OpenAI and Azure only (checked 2026-11-29), so it names
+ * OpenAI alone: a retry or hedge never asks for a host that cannot serve it. */
 export const BANNED_HOSTS = ['Azure'] as const
+const GPT_DEFAULT_HOSTS = ['OpenAI', 'Amazon Bedrock'] as const
+const GPT_HOSTS: Record<string, readonly string[]> = {
+  'openai/gpt-4o-mini': ['OpenAI'],
+  'openai/gpt-6-luna': ['Amazon Bedrock', 'OpenAI'],
+  'openai/gpt-5.6-luna': ['Amazon Bedrock', 'OpenAI'],
+}
+
+/** The hosts a gpt model may use, best first. */
+export function gptHostsFor(model: string): readonly string[] {
+  return GPT_HOSTS[model] ?? GPT_DEFAULT_HOSTS
+}
+
+/** A hedge must not race its primary on the same host, so its copy of the
+ * order starts one host later. */
+function rotatedHostOrder(hosts: readonly string[], by: number): string[] {
+  if (!by) return [...hosts]
+  const at = by % hosts.length
+  return [...hosts.slice(at), ...hosts.slice(0, at)]
+}
 
 /** OpenRouter names OpenAI's models `openai/...`; bare ids are prefixed first. */
 export function isOpenAIModel(model: string): boolean {
@@ -87,22 +107,24 @@ export function isOpenAIModel(model: string): boolean {
 
 /** Narration is short, so favor the first word; JSON passes favor throughput.
  * Keep the p90 preference soft so missing telemetry never excludes a host.
- * A gpt model instead goes to OpenAI alone (see `OPENAI_ONLY_HOST`). */
+ * A gpt model instead names its hosts (see `GPT_HOSTS`). */
 function providerPrefsFor(
   model: string,
   requireParameters: boolean,
   narration: boolean,
   prose: boolean,
+  structuredHostShift = 0,
 ): Record<string, unknown> {
   if (isOpenAIModel(model)) {
-    // One host, so a hedge or retry races on the same host; that still beats
-    // one stuck answer. No sort or p90 hint: there is nothing to choose between.
+    // No sort or p90 hint: the order is the choice. A one-host model's hedge
+    // races on the same host, which still beats one stuck answer.
+    const hosts = gptHostsFor(model)
     return {
       provider: {
-        order: [OPENAI_ONLY_HOST],
-        only: [OPENAI_ONLY_HOST],
+        order: rotatedHostOrder(hosts, prose ? 0 : structuredHostShift),
+        only: [...hosts],
         ignore: [...BANNED_HOSTS],
-        allow_fallbacks: false,
+        allow_fallbacks: hosts.length > 1,
         ...(requireParameters ? { require_parameters: true } : {}),
       },
     }
@@ -162,6 +184,9 @@ interface LLMRequest {
   /** Optional metadata observer; string-returning callers keep their contract. */
   onFinishReason?: (reason: string | null | undefined) => void
   traceRole?: 'primary' | 'hedge' | 'fallback'
+  /** Starts a structured gpt host order one host later. Set only by the
+   * hedge contender, so it never reaches a provider body, trace or cache key. */
+  structuredHostShift?: number
   /** Opt-in internal JSON streaming; zero keeps the non-streamed transport. */
   firstTokenHedge?: LLMFirstTokenHedge
 }
@@ -248,6 +273,7 @@ function routingParamsFor(req: LLMRequest, model: string, stream: boolean): Reco
       Boolean(req.responseSchema || req.responseFormat?.type === 'json_schema'),
       stream && prose,
       prose,
+      req.structuredHostShift ?? 0,
     ),
     // Hybrid narrators must emit words immediately, including hedge/fallback attempts.
     // A structured request only reaches hosts that take every parameter, and no
@@ -322,8 +348,8 @@ export function contentFilterRetryParams(
   const provider = (params.provider ?? {}) as Record<string, unknown>
   const existing = Array.isArray(provider.ignore) ? provider.ignore : []
   const ignore = [...new Set([...existing, host])]
-  // A pinned request with its only host excluded has nowhere to go (404), so
-  // there is no retry: the first reply stands, as it did before retries.
+  // A request whose allowed hosts are all excluded has nowhere to go (404),
+  // so there is no retry: the first reply stands, as it did before retries.
   if (Array.isArray(provider.only) && provider.only.every((allowed) => ignore.includes(allowed))) return null
   return { ...params, provider: { ...provider, ignore } }
 }
@@ -603,7 +629,7 @@ function narrationAttempt(
       const state = { controller: new AbortController(), failed: false, error: undefined as unknown, usage: undefined as unknown, trace: undefined as LLMTraceRecord | undefined }
       contenders[label] = state
       const run = requestLLMStream(
-        { ...req, ...(label === 'hedge' ? { sessionId: undefined } : {}), traceRole: label === 'hedge' ? 'hedge' : req.traceRole ?? 'primary' },
+        { ...req, ...(label === 'hedge' ? { sessionId: undefined } : {}), traceRole: label === 'hedge' ? 'hedge' : req.traceRole ?? 'primary', ...(label === 'hedge' ? { structuredHostShift: 1 } : {}) },
         (delta) => {
           if (settled) return
           // No await between observing the first text and claiming the race.

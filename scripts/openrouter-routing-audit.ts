@@ -41,9 +41,9 @@ check(structured.params.response_format?.type === 'json_schema'
   && structured.params.response_format.json_schema?.name === 'story_metadata',
   'schema and existing schema name reach OpenRouter')
 check(structured.params.provider?.require_parameters === true
-  && JSON.stringify(structured.params.provider?.only) === JSON.stringify(['OpenAI'])
-  && structured.params.provider?.allow_fallbacks === false,
-  'schema requirement merges with the OpenAI pin')
+  && JSON.stringify(structured.params.provider?.only) === JSON.stringify(['Amazon Bedrock', 'OpenAI'])
+  && structured.params.provider?.allow_fallbacks === true,
+  'schema requirement merges with the gpt host list')
 check(structured.params.session_id === 'story-1' && structured.params.reasoning?.effort === 'low'
   && !('reasoning_effort' in structured.params), 'sticky routing and OpenRouter reasoning dialect')
 check(structured.params.max_completion_tokens === 1800
@@ -136,9 +136,11 @@ for (const model of [orderedModel, 'deepseek/deepseek-v3.2', 'deepseek/deepseek-
     }
   }
 }
-// Every gpt model goes to OpenAI alone (owner, 2026-11-28: Azure banned):
-// every shape, streamed or not, normalized or bare, prose or structured, and
-// every gpt id the app is configured with. Exactly one host and no fallback.
+// Every gpt model names its hosts: OpenAI and Amazon Bedrock only, never
+// Azure (owner, 2026-11-28: "ban Azure, not AWS Bedrock"). Luna models put
+// Bedrock first; gpt-4o-mini, which Bedrock does not serve, has OpenAI alone.
+// Every shape, streamed or not, normalized or bare, prose or structured, and
+// every gpt id the app is configured with.
 const p90 = env.OPENROUTER_PREFERRED_P90_LATENCY_SECONDS
 const p90Preference = Number.isFinite(p90) && p90 > 0 ? { preferred_max_latency: { p90 } } : {}
 const { directorModel, moderationModel } = await import('../src/services/media/config')
@@ -157,9 +159,13 @@ for (const normalized of [...new Set(['openai/gpt-4o-mini', 'openai/gpt-6-luna',
         ['schema', { responseSchema: schema }, true],
       ] as const) {
         const { params } = buildChatRequest({ model, messages: [], ...options }, stream)
-        const expected = { order: ['OpenAI'], only: ['OpenAI'], ignore: ['Azure'], allow_fallbacks: false, ...(requireParameters ? { require_parameters: true } : {}) }
+        const hosts = normalized === 'openai/gpt-4o-mini' ? ['OpenAI']
+          : /^openai\/gpt-[\d.]+-luna$/.test(normalized) ? ['Amazon Bedrock', 'OpenAI'] : ['OpenAI', 'Amazon Bedrock']
+        const expected = { order: hosts, only: hosts, ignore: ['Azure'], allow_fallbacks: hosts.length > 1, ...(requireParameters ? { require_parameters: true } : {}) }
         check(JSON.stringify(params.provider) === JSON.stringify(expected),
-          `(e) ${model} ${stream ? 'stream' : 'chat'} ${format} goes to OpenAI only, Azure banned, no fallback`)
+          `(e) ${model} ${stream ? 'stream' : 'chat'} ${format} sends its gpt hosts, Azure banned`)
+        check(!JSON.stringify(params.provider?.order ?? []).includes("Azure") && !JSON.stringify(params.provider?.only ?? []).includes("Azure"),
+          `(e) ${model} ${stream ? 'stream' : 'chat'} ${format} never names Azure as a host`)
       }
     }
   }
@@ -232,11 +238,15 @@ if (process.argv.includes('--bites')) {
     { name: 'thinking switch to an OpenAI host', before: "(req.noReasoning && !model.startsWith('openai/'))", after: 'req.noReasoning', expected: 'FAIL (f) openai/gpt-4o-mini' },
     { name: 'structured throughput sort', before: "sort: narration ? 'latency' : 'throughput'", after: "sort: 'latency'", expected: 'FAIL (c)' },
     { name: 'structured parameter requirement', before: '      allow_fallbacks: true,\n      ...(requireParameters ? { require_parameters: true } : {}),', after: '      allow_fallbacks: true,\n      ...(requireParameters ? { require_parameters: false } : {}),', expected: 'FAIL (c)' },
-    { name: 'OpenAI pin dropped', before: '        only: [OPENAI_ONLY_HOST],\n', after: '', expected: 'FAIL (e) openai/gpt-4o-mini chat prose goes to OpenAI only' },
-    { name: 'gpt fallbacks allowed', before: 'allow_fallbacks: false,', after: 'allow_fallbacks: true,', expected: 'FAIL (e) openai/gpt-4o-mini chat prose goes to OpenAI only' },
-    { name: 'Azure ban dropped', before: "['Azure'] as const", after: '[] as const', expected: 'FAIL (e) openai/gpt-4o-mini chat prose goes to OpenAI only' },
-    { name: 'gpt pin skipped', before: 'if (isOpenAIModel(model)) {', after: 'if (false) {', expected: 'FAIL (e) openai/gpt-4o-mini chat prose goes to OpenAI only' },
-    { name: 'gpt pin only on structured', before: 'if (isOpenAIModel(model)) {', after: 'if (isOpenAIModel(model) && !prose) {', expected: 'FAIL (e) gpt-4o-mini stream prose goes to OpenAI only' },
+    { name: 'gpt host list dropped', before: '        only: [...hosts],\n', after: '', expected: 'FAIL (e) openai/gpt-4o-mini chat prose sends its gpt hosts' },
+    { name: 'gpt fallbacks off', before: 'allow_fallbacks: hosts.length > 1,', after: 'allow_fallbacks: false,', expected: 'FAIL (e) openai/gpt-6-luna chat prose sends its gpt hosts' },
+    { name: 'Azure ban dropped', before: "['Azure'] as const", after: '[] as const', expected: 'FAIL (e) openai/gpt-4o-mini chat prose sends its gpt hosts' },
+    { name: 'Azure added as a gpt host', before: "const GPT_DEFAULT_HOSTS = ['OpenAI', 'Amazon Bedrock'] as const", after: "const GPT_DEFAULT_HOSTS = ['OpenAI', 'Amazon Bedrock', 'Azure'] as const", expected: 'never names Azure as a host' },
+    { name: 'luna off Bedrock first', before: "'openai/gpt-6-luna': ['Amazon Bedrock', 'OpenAI'],", after: "'openai/gpt-6-luna': ['OpenAI', 'Amazon Bedrock'],", expected: 'FAIL (e) openai/gpt-6-luna chat prose sends its gpt hosts' },
+    { name: 'gpt-4o-mini given Bedrock', before: "'openai/gpt-4o-mini': ['OpenAI'],", after: "'openai/gpt-4o-mini': ['OpenAI', 'Amazon Bedrock'],", expected: 'FAIL (e) openai/gpt-4o-mini chat prose sends its gpt hosts' },
+    { name: 'gpt hosts skipped', before: 'if (isOpenAIModel(model)) {', after: 'if (false) {', expected: 'FAIL (e) openai/gpt-4o-mini chat prose sends its gpt hosts' },
+    { name: 'gpt hosts only on structured', before: 'if (isOpenAIModel(model)) {', after: 'if (isOpenAIModel(model) && !prose) {', expected: 'FAIL (e) gpt-4o-mini stream prose sends its gpt hosts' },
+    { name: 'primary rotated', before: 'if (!by) return [...hosts]', after: 'if (!by) return [...hosts.slice(1), hosts[0]]', expected: 'FAIL (e) openai/gpt-6-luna chat JSON object sends its gpt hosts' },
     { name: 'OpenAI effort-only reasoning', before: 'params.reasoning = { effort: req.reasoningEffort }', after: 'params.reasoning = { effort: req.reasoningEffort, enabled: false }', expected: 'FAIL (d)' },
     { name: 'OpenAI no-effort isolation', before: "((stream && prose) || (req.noReasoning && !model.startsWith('openai/'))) && !isNextGenOpenAIModel(model)", after: '(stream && prose)', expected: 'FAIL (d) gpt-5.6-luna stream prose adds no reasoning without effort' },
   ]
