@@ -18,7 +18,6 @@ import { idString, parseObjectId } from '../../src/utils/mongo-id'
 import { finishGenerationTurn, generationLockKey, waitForPriorGeneration } from '../../src/utils/generation-lock'
 import { liveInstanceExists } from '../../src/utils/live-instance'
 import { startIntentRouter, decideIntentRoute } from '../lib/intent-router'
-import { crossingLines } from '../lib/group-crossing-check'
 import { startGroupSelfies } from '../lib/group-selfies'
 import { startGroupReplyIdeas } from '../lib/group-reply-ideas'
 import { pickStatus } from '../../src/services/group-chat/ideas'
@@ -386,21 +385,6 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // is waited on once the reply's completion has gone out.
     const ideas = startGroupReplyIdeas(event, { members, player: config.player, template, adult: adult && latestConsent })
     deps.onBackground?.(ideas)
-    // Heat, never anatomy (owner, 2026-11-29). After the reply has gone out, so it never slows
-    // one: a line that crossed leaves the stored chat, so no writer or memory builds on it.
-    if (writing.some(call => call.writer === 'adult') && reply.lines.length) {
-      const work = crossingLines(reply.lines.map(line => line.text)).then(async crossed => {
-        log.info('group.crossing_check', { instanceId, sequence, lines: reply.lines.length, crossed: crossed?.length ?? null })
-        if (!crossed?.length) return
-        // By text, not position: stored lines are timed and split, and needn't line up with the reply's.
-        const gone = new Set(crossed.map(index => reply.lines[index]!.text))
-        await mongoColl.events().updateOne({ _id: event._id }, { $set: {
-          'data.lines': (event.data.lines || []).filter(line => !gone.has(line.text)), 'data.crossed_lines': crossed.length,
-          'data.ai_response': reply.lines.filter(line => !gone.has(line.text)).map(line => `${line.name}: ${line.text}`).join('\n'),
-        } })
-      }).catch(error => log.warn('group.crossing_check_failed', { instanceId, sequence, error: String(error) }))
-      deps.onBackground?.(work)
-    }
     return { eventId: idString(event._id), sequence }
   } finally {
     router.cancel()

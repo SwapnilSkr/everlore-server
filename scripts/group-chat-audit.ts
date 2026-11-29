@@ -604,8 +604,9 @@ mock.module('../src/config/env', () => ({ env: { ...auditEnv, get GROUP_NOTIFICA
 let reportMongoDb: Db | undefined
 mock.module('../src/config/mongo', () => ({ mongoColl: new Proxy({}, { get: (_target, key) => () => key === 'contentReports' && reportMongoDb ? reportMongoDb.collection('content_reports') : collection(String(key)) }) }))
 mock.module('../src/config/redis', () => ({ getRedisClient: () => redis, getQueueRedisClient: unavailable, getRedisSubscriber: unavailable }))
-// The after-reply crossing check (2026-11-29): each line's chance of crossing, or 'error' for no verdict.
-let crossingVerdict: number[] | 'error' = [], crossingCalls: string[][] = [], crossingGate: Promise<void> | undefined
+// No check may change a reply after it is shown (owner, 2026-11-29: a reply the player saw must still be
+// there when they come back), so any decision call from a group turn is recorded and refused.
+let decisionCalls: string[] = []
 let selfieVerdict: unknown = { position: null }, selfieCheckError = false, selfieCheckGate: Promise<void> | undefined
 let selfieCheckRequests: Row[] = []
 let onSelfieCheck: (() => void) | undefined
@@ -622,13 +623,7 @@ const routerClient = { chat: { completions: { create: async (params: { messages:
 } } } }
 mock.module('../src/config/openai', () => ({ getOpenRouter: () => ({ withOptions: () => routerClient }), getOpenAI: unavailable }))
 mock.module('../src/ai/decisions', () => ({ decisionRoutingFor: () => ({}), buildDecisionRequest: unavailable,
-  callDecision: async (params: { purpose: string; state: { messages: Record<string, string> } }) => {
-    if (params.purpose !== 'group_crossing_check') unavailable()
-    const lines = Object.values(params.state.messages); crossingCalls.push(lines); await crossingGate
-    if (crossingVerdict === 'error') throw new Error('Fixture crossing check unavailable')
-    const verdict = crossingVerdict
-    return Object.fromEntries(lines.map((_, index) => [`l${index}`, { choice: (verdict[index] ?? 0) >= 0.5 ? 'crosses' : 'fine', probabilities: { crosses: verdict[index] ?? 0, fine: 1 - (verdict[index] ?? 0) } }]))
-  } }))
+  callDecision: async (params: { purpose: string }) => { decisionCalls.push(params.purpose); unavailable() } }))
 const backgroundScopes: Row[] = []
 mock.module('../src/services/llm-trace.service', () => ({ flushLLMTracesLater: (records: Row[]) => { flushedTraces.push(records) }, flushLLMTraces: async () => {}, traceStore: () => ({ calls: collection('llmCalls'), bodies: collection('llmBodies') }), runBackgroundLLMTrace: async (scope: Row, fn: () => Promise<unknown>) => { backgroundScopes.push(scope); return fn() } }))
 let ragSummaryHits: Array<{ id: string; tier: 'scene' | 'chapter' | 'arc'; text: string; startSequence: number; endSequence: number }> = []
@@ -2088,48 +2083,26 @@ await check('memory pins include subject and object for each call speaker with f
   const bounded = await groupWriterMemory({ instanceId: new ObjectId(instanceId), player: playerName, speakers: names, enabled: false, memories: [], openThreads: [] })
   assert(bounded.memories.join('\n').length <= GROUP_MEMORY_TEXT_BUDGET)
 })
-await check('crossing check runs after the reply without delaying it and removes only the lines that crossed', async () => {
+await check('a shown adult reply is never changed afterwards and no check runs on it', async () => {
   await start(); addEvents(3); put(rows('users')[0], 'preferences.nsfw_enabled', true); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; routerSexual = true
   put(rows('worldInstances')[0], `group_state.silent_for.${ids[3]}`, 10)
-  crossingVerdict = [0.9, 0]; crossingCalls = []; backgroundWork = []
-  let release!: () => void; crossingGate = new Promise<void>(resolve => { release = resolve })
-  modelReplies = [`${names[1]}: Crossing maple reply.`, `${names[3]}: Copper bystander reply.`]; writerCalls = []
-  // The turn finishes while the check is still held, so the player never waits on it.
-  const heldTimer = new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('The turn waited on the held check')), 5_000).unref() })
-  await Promise.race([turn({ userMessage: `@${names[1]} first line` }, never), heldTimer])
-  const checked = storedEvents().at(-1)!
-  assert.deepEqual(crossingCalls, [['Crossing maple reply.', 'Copper bystander reply.']])
-  assert.equal((checked.data.lines as Row[]).length, 2); assert.equal(checked.data.crossed_lines, undefined)
-  release(); await Promise.all(backgroundWork); crossingGate = undefined
-  assert.deepEqual((checked.data.lines as Array<{ text: string }>).map(line => line.text), ['Copper bystander reply.'])
-  assert.equal(checked.data.ai_response, `${names[3]}: Copper bystander reply.`)
-  assert.equal(checked.data.crossed_lines, 1)
-  assert.equal('crossed_lines' in publicGroupData(checked.data), false)
-  // No writer builds on a line that crossed.
-  crossingVerdict = []; writerCalls = []; modelReplies = [`${names[1]}: Violet second reply.`, `${names[3]}: Quiet second bystander.`]
+  decisionCalls = []; backgroundWork = []
+  modelReplies = [`${names[1]}: Heated maple reply.`, `${names[3]}: Copper bystander reply.`]; writerCalls = []
+  await turn({ userMessage: `@${names[1]} first line` }, never)
+  const shown = clone(storedEvents().at(-1)!.data)
+  await Promise.all(backgroundWork.splice(0))
+  const stored = storedEvents().at(-1)!.data
+  assert.deepEqual((stored.lines as Array<{ text: string }>).map(line => line.text), ['Heated maple reply.', 'Copper bystander reply.'])
+  assert.deepEqual(stored.lines, shown.lines); assert.equal(stored.ai_response, shown.ai_response)
+  assert(['Heated maple reply.', 'Copper bystander reply.'].every(text => String(stored.ai_response).includes(text)))
+  assert(!Object.hasOwn(stored, 'crossed_lines')); assert.deepEqual(decisionCalls, [])
+  // The next writer builds on everything the player saw.
+  writerCalls = []; modelReplies = [`${names[1]}: Violet second reply.`, `${names[3]}: Quiet second bystander.`]
   put(rows('worldInstances')[0], `group_state.silent_for.${ids[3]}`, 10)
-  await turn({ userMessage: `@${names[1]} second line` }, never)
-  assert(writerCalls.length); assert(writerCalls.every(call => !JSON.stringify(call.messages).includes('Crossing maple reply.')))
-  assert(writerCalls.some(call => JSON.stringify(call.messages).includes('first line')))
-  await Promise.all(backgroundWork)
-  assert.equal((storedEvents().at(-1)!.data.lines as Row[]).length, 2)
-  // Below the bar, or with no verdict, every line stays.
-  for (const verdict of [[0.74, 0.74], 'error'] as const) {
-    crossingVerdict = verdict === 'error' ? 'error' : [...verdict]; modelReplies = [`${names[1]}: ${verdict === 'error' ? 'Crimson bridges sway.' : 'Silver orchards bloom.'}`, `${names[3]}: ${verdict === 'error' ? 'Crimson bridges sway.' : 'Silver orchards bloom.'} Again and elsewhere.`]; writerCalls = []
-    put(rows('worldInstances')[0], `group_state.silent_for.${ids[3]}`, 10)
-    await turn({ userMessage: `@${names[1]} another ${verdict}` }, never); await Promise.all(backgroundWork)
-    assert.equal((storedEvents().at(-1)!.data.lines as Row[]).length, 2); assert.equal(storedEvents().at(-1)!.data.crossed_lines, undefined)
-  }
-  crossingVerdict = []; crossingCalls = []
-  // Normal turns are never checked; a low bond still is.
+  await turn({ userMessage: `@${names[1]} second line` }, never); await Promise.all(backgroundWork.splice(0))
+  assert(writerCalls.some(call => JSON.stringify(call.messages).includes('Heated maple reply.')))
+  assert.deepEqual(decisionCalls, [])
   auditEnv.NSFW_SAME_TURN_ROUTER = 'off'
-  await start(); addEvents(3); modelReplies = [`${names[1]}: An ordinary reply.`]
-  await turn({ userMessage: `@${names[1]} ordinary` }, never); await Promise.all(backgroundWork.splice(0)); assert.equal(crossingCalls.length, 0)
-  const source = groupTemplate(); source.seed_cast![1].group!.start_bond = 'enemy'
-  await start(source); addEvents(3); put(rows('users')[0], 'preferences.nsfw_enabled', true); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; routerSexual = true
-  modelReplies = [`${names[1]}: A plain no thanks.`]
-  await turn({ userMessage: `@${names[1]} line` }, never); await Promise.all(backgroundWork.splice(0)); assert.equal(crossingCalls.length, 1)
-  crossingCalls = []
 })
 await check('adult prompt gives every member the same heat rule whatever the bond', () => {
   const low = { ...members[2], group: { ...members[2].group, start_bond: 'enemy' as const } }, high = { ...members[2], group: { ...members[2].group, start_bond: 'friend' as const } }
@@ -3623,22 +3596,24 @@ await check('toggle off keeps adult turns out of writer history, group context a
   assert.deepEqual(await groupWriterSummaries(new ObjectId(instanceId), [source], ids[1]), ['Adult summary marker.'])
   assert.deepEqual(await groupWriterSummaries(new ObjectId(instanceId), [source], ids[1], false), [])
 })
-await check('direct adult route reuses consent interest carryover history and the crossing check without bystanders', async () => {
+await check('direct adult route reuses consent interest carryover history and keeps its reply as shown without bystanders', async () => {
   await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true)
-  crossingVerdict = [0.9]; modelReplies = [`${names[1]}: First direct adult answer.`]
+  decisionCalls = []; modelReplies = [`${names[1]}: First direct adult answer.`]
   await turn({ directWith: ids[1], userMessage: 'Please keep going.' }, never)
   await Promise.all(backgroundWork.splice(0))
   assert.equal(writerCalls.length, 1); assert.equal(writerCalls[0].model, 'fake-adult')
-  assert.equal(storedEvents().at(-1)!.data.crossed_lines, 1)
+  assert.deepEqual((storedEvents().at(-1)!.data.lines as Array<{ text: string }>).map(line => line.text), ['First direct adult answer.'])
+  assert(!Object.hasOwn(storedEvents().at(-1)!.data, 'crossed_lines')); assert.deepEqual(decisionCalls, [])
   assert.equal(storedEvents().at(-1)!.data.dm_with, ids[1])
-  writerCalls = []; crossingVerdict = []
+  writerCalls = []
   modelReplies = [`${names[1]}: Another direct adult answer.`]
   await turn({ directWith: ids[1], userMessage: 'Still here.' }, never)
   auditEnv.NSFW_SAME_TURN_ROUTER = 'off'; writerCalls = []
   modelReplies = [`${names[1]}: Carrying on privately.`]
   await turn({ directWith: ids[1], userMessage: 'Keep going.' }, never)
   assert.equal(writerCalls.length, 1); assert.equal(writerCalls[0].model, 'fake-adult')
-  assert(!requestText(writerCalls[0]).includes('First direct adult answer.'))
+  // What the player saw stays in the history the writer builds on.
+  assert(requestText(writerCalls[0]).includes('First direct adult answer.'))
   // An adult event in a different thread cannot supply momentum or history.
   writerCalls = []; modelReplies = [`${names[0]}: Ordinary other conversation.`]
   await turn({ directWith: ids[0], userMessage: 'Good morning.' }, never)
@@ -3656,7 +3631,7 @@ await check('direct adult route reuses consent interest carryover history and th
   await turn({ directWith: ids[1], userMessage: 'Please keep going.' }, never)
   assert.equal(writerCalls.length, 1); assert.equal(writerCalls[0].model, 'fake-adult')
   assert(requestText(writerCalls[0]).includes('Never a lecture and never a refusal speech'))
-  assert(!requestText(writerCalls[0]).includes('First direct adult answer.'))
+  assert(requestText(writerCalls[0]).includes('First direct adult answer.'))
 })
 await check('direct real load socket and chronicle reads filter thread events totals cursors and private load memories', async () => {
   await start()
@@ -4388,13 +4363,13 @@ await check('nway real prompts own static all earlier lines per-member caps orde
 
 await check('nway shown lines are saved when every repair fails, and a silent member costs no check', async () => {
   await adultStart()
-  crossingCalls = []; backgroundWork = []
+  decisionCalls = []; backgroundWork = []
   modelReplies = [`${names[0]}: First checked.`, ...Array.from({ length: 12 }, () => '')]
   await turn({ userMessage: `@${names[0]} @${names[1]} hello` }, never)
   assert.deepEqual((lastData().lines as Array<{ text: string }>).map(line => line.text), ['First checked.'])
   assert.deepEqual(lastData().scene_members, [ids[0], ids[1]])
   await Promise.all(backgroundWork)
-  assert.deepEqual(crossingCalls, [['First checked.']])
+  assert.deepEqual(decisionCalls, []); assert.deepEqual((lastData().lines as Array<{ text: string }>).map(line => line.text), ['First checked.'])
 })
 await check('nway cap deadline and empty members retain normal tag repair with two later adult transports', async () => {
   assert.equal(GROUP_SCENE_MAX_WRITERS, 3); assert.equal(GROUP_SCENE_DEADLINE_MS, 30000)
@@ -4471,23 +4446,19 @@ await check('nway continuation counts involvement narrowing and direct exclude s
   assert(!requestText(writerCalls[0]).includes('This is a sex scene between '))
 })
 
-await check('nway crossing check runs after completion over every member and removes only the lines that crossed', async () => {
-  await adultStart(); crossingCalls = []; backgroundWork = []; crossingVerdict = [0.9, 0]
-  let release!: () => void; crossingGate = new Promise<void>(resolve => { release = resolve })
-  modelReplies = [`${names[0]}: Crossing amber.`, `${names[1]}: Kept blue.`]
+await check('nway adult reply is never changed after completion and every member line stays', async () => {
+  await adultStart(); decisionCalls = []; backgroundWork = []
+  modelReplies = [`${names[0]}: Heated amber.`, `${names[1]}: Kept blue.`]
   await turn({ userMessage: `@${names[0]} @${names[1]} first` }, never)
-  const event = storedEvents().at(-1)!
-  assert.deepEqual(crossingCalls, [['Crossing amber.', 'Kept blue.']]); assert(frames.some(frame => frame.type === 'generation_complete'))
-  assert.equal((event.data.lines as Row[]).length, 2)
-  release(); await Promise.all(backgroundWork.splice(0)); crossingGate = undefined
-  assert.deepEqual((event.data.lines as Array<{ text: string }>).map(line => line.text), ['Kept blue.'])
-  crossingVerdict = []; writerCalls = []; modelReplies = [`${names[0]}: New copper.`, `${names[1]}: New silver.`]
-  await turn({ userMessage: `@${names[0]} @${names[1]} next` }, never)
-  assert(writerCalls.every(call => !content(call, 1).includes('Crossing amber.')))
-  assert(content(writerCalls[0], 1).includes('Kept blue.')); assert(content(writerCalls[1], 1).includes('Kept blue.'))
+  const event = storedEvents().at(-1)!, shown = clone(event.data.lines)
+  assert(frames.some(frame => frame.type === 'generation_complete'))
   await Promise.all(backgroundWork.splice(0))
-  assert(!Object.hasOwn(lastData(), 'crossed_lines'))
-  assert.equal('crossed_lines' in publicGroupData(event.data), false)
+  assert.deepEqual((event.data.lines as Array<{ text: string }>).map(line => line.text), ['Heated amber.', 'Kept blue.']); assert.deepEqual(event.data.lines, shown)
+  writerCalls = []; modelReplies = [`${names[0]}: New copper.`, `${names[1]}: New silver.`]
+  await turn({ userMessage: `@${names[0]} @${names[1]} next` }, never)
+  assert(content(writerCalls[0], 1).includes('Heated amber.')); assert(content(writerCalls[1], 1).includes('Kept blue.'))
+  await Promise.all(backgroundWork.splice(0))
+  assert(!Object.hasOwn(lastData(), 'crossed_lines')); assert.deepEqual(decisionCalls, [])
 })
 await check('nway legacy adult request publish and event retain pre-scene shape and fixed trace', async () => {
   await adultStart(); modelReplies = [`${names[0]}: Legacy single writer reply.`]
