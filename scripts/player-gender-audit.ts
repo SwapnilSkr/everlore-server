@@ -302,7 +302,9 @@ await check("live: the narrator and the choice pass use the packet's protagonist
   assert.ok(generation.includes(
     "const turnPlayerGender = storyPlayerGender(\n    session.player_gender ?? 'unknown',\n    protagonistCard,\n    !!session.persona_snapshot,\n    !!session.is_sentient,\n  )",
   ), 'the live turn must read the session world flag, not the card role')
-  assert.equal((generation.match(/playerGender: turnPlayerGender,/g) || []).length, 2, 'the narrator and the choice pass must both use it')
+  // The adult rule (2026-11-30) reads the same gender, so a third use.
+  assert.equal((generation.match(/playerGender: turnPlayerGender,/g) || []).length, 3, 'the narrator, the choice pass and the adult rule must all use it')
+  assert.ok(/soloAdultRule\(\{[^}]*playerGender: turnPlayerGender,/.test(generation), 'the adult rule must use the turn gender')
   assert.equal(generation.includes("playerGender: session.player_gender ?? 'unknown'"), false)
 })
 await check('replay: the narrator and the choice pass use the codex card and the template world', () => {

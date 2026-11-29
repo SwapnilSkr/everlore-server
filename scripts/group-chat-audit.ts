@@ -1664,8 +1664,9 @@ await check('story prompt fixed fixture hashes unchanged; only group kind hands 
   // and the two earlier turns: seven added lines in that call's options only.
   // The group-only handoff did not move; re-hashed the same way.
   // solo-adult (2026-11-30) gives only the adult narrator the adult rule (narrationPrompt);
-  // the group-only handoff did not move, so re-hashed.
-  assert.equal(createHash('sha256').update(originalStory).digest('hex'), '4bedda131823abf791b57a29126e420f49167edf1435f4f648b2a1fb1d8013ce')
+  // the group-only handoff did not move, so re-hashed. adult-fade (2026-11-30) passes the
+  // Continue run to that rule; re-hashed the same way.
+  assert.equal(createHash('sha256').update(originalStory).digest('hex'), '852783ec9462641cfa3b255736fa28469b84bf55737d859a156ac505986a03ea')
   const before = await readFile(new URL('../src/utils/prompt-builder.ts', import.meta.url), 'utf8')
   // rl-3r: the continuity player half and `openingSceneCanon` now read through
   // `witnessOf`, so this source moved while the prompt it EMITS did not —
@@ -1676,7 +1677,8 @@ await check('story prompt fixed fixture hashes unchanged; only group kind hands 
   // proved byte-identical by `audit:prompt-part-hash`, so the pin was re-hashed.
   // solo-adult (2026-11-30) added soloAdultRule and withAdultRule, used only after a turn is
   // classified adult; `audit:prompt-part-hash` (7/7) proves the normal prompt byte-identical.
-  assert.equal(createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex'), '2f3b2bec5c94feca9dd1cfabeac12d13779ed8473ad6e3af94588fce781dfd69')
+  // adult-fade (2026-11-30) added continueRun and the easing line to that rule; 7/7 again.
+  assert.equal(createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex'), '3cdad85cebe9cce6e9b0081ef3ffb792cd44e8bb9e527873d0e5b5f21842af5a')
   console.log(`story builder source sha256 ${createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex')}`)
   // Data is external to this isolated checkout; the caller can supply its path.
   const dataDir = process.env.GROUP_CHAT_DATA_DIR

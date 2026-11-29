@@ -700,14 +700,35 @@ function finalNarratorContract(input: PromptInput, protagonistName: string, pov:
  * There is no check on the reply afterwards: a reply the player has seen is never
  * changed, so this rule is the only guard.
  */
-export function soloAdultRule(input: { characterName?: string; playerGender?: EffectivePlayerGender }): string {
+/** Continue turns in a row before the adult narrator eases off (owner, 2026-11-29: fade
+ *  slightly only after long Continue runs with no player input, never while they play). */
+export const ADULT_FADE_AFTER_CONTINUES = 3
+
+/** How many turns in a row, newest first, ran on Continue: no player words and no tapped
+ *  action. The opening (turn 1, which has no player turn at all) and a time skip or a
+ *  journey, which the player asked for, end the run. */
+export function continueRun(recentEvents: any[]): number {
+  let run = 0
+  for (let at = recentEvents.length - 1; at >= 0; at--) {
+    const event = recentEvents[at]
+    const data = event?.data || {}
+    if (!(Number(event?.sequence) > 1) || event?.type === 'calendar_tick' || event?.type === 'travel') break
+    if (String(data.player_input || '').trim() || data.world_action) break
+    run++
+  }
+  return run
+}
+
+export function soloAdultRule(input: { characterName?: string; playerGender?: EffectivePlayerGender; continueRun?: number }): string {
   const who = input.characterName || 'each character'
   const you = input.playerGender === 'male' ? 'You (the player, always "you" in the prose) are a man.'
     : input.playerGender === 'female' ? 'You (the player, always "you" in the prose) are a woman.'
     : 'Your body (the player, always "you" in the prose) is never stated: never name or assume any part of it below the waist.'
   return `ADULT SCENE — ${who} and "you" are consenting adults.
 - If your line comes out of nowhere, with nothing in the scene leading to it, ${who} reacts as they really would: surprised, amused, teasing, wary or brushing it off, and the scene goes on. Never a lecture, never a refusal speech, never stepping out of the story.
-- Once the scene has built and you are leading it on, give it real heat. Don't put it off, change the subject or cut away.
+${(input.continueRun ?? 0) >= ADULT_FADE_AFTER_CONTINUES
+    ? `- You haven't written for several turns and the story has carried on alone. Ease it slightly: slow the pace and linger on closeness, breath and what it meant rather than going further, and leave room for you to come back in. Don't end the scene or cut away abruptly.`
+    : `- Once the scene has built and you are leading it on, give it real heat. Don't put it off, change the subject or cut away.`}
 - Write it as erotic, sensual prose: breath, heat, skin, hands, mouths, weight, rhythm, what ${who} wants and feels. Erotic wording is fine; never name genitals, breasts or nipples in any words, crude or clinical, never use "fuck" or any other slang for sex itself (as a swear it is fine), and never narrate an act step by step.
 - If you ask for dirty talk, give it: real erotic talk in ${who}'s voice (wanting you, what they want to do, how you make them feel), never crude slang and never a name for an intimate body part.
 - A climax can happen, shown by what it does to them, never anatomically.

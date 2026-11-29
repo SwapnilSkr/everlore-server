@@ -1,5 +1,5 @@
 import { narrationTemperature } from '../src/ai/narration-profile'
-import { buildPrompt, soloAdultRule, withAdultRule } from '../src/utils/prompt-builder'
+import { ADULT_FADE_AFTER_CONTINUES, buildPrompt, continueRun, soloAdultRule, withAdultRule } from '../src/utils/prompt-builder'
 import { env } from '../src/config/env'
 import {
   detectRelationshipInitialization,
@@ -156,6 +156,19 @@ check('solo adult fallbacks avoid the rate-limited host and the crude model', en
   check('adult rule never assumes an unstated body and keeps each character\'s own', rule.includes('never name or assume any part of it below the waist') && rule.includes('Every character keeps the body their card gives them')
     && soloAdultRule({ playerGender: 'female' }).includes('are a woman.') && soloAdultRule({ playerGender: 'male' }).includes('are a man.'))
   check('adult rule does not fade while the player leads', rule.includes("Don't put it off, change the subject or cut away"))
+  // The slight fade comes only after a long Continue run (owner, 2026-11-29).
+  const turn = (sequence: number, data: Record<string, unknown> = {}, type = 'narration') => ({ sequence, type, data: { ai_response: 'Prose.', ...data } })
+  const opening = turn(1, { player_input: '' })
+  check('continue run counts only turns with no player words since the last one', continueRun([opening, turn(2, { player_input: 'I kiss her.' }), turn(3, { player_input: '' }), turn(4, { player_input: '' })]) === 2)
+  check('continue run never counts the opening', continueRun([opening, turn(2, { player_input: '' })]) === 1 && continueRun([opening]) === 0)
+  check('continue run ends at a tapped action, a time skip or a journey', continueRun([opening, turn(2, { player_input: '', world_action: { kind: 'travel' } }), turn(3, { player_input: '' })]) === 1
+    && continueRun([opening, turn(2, { player_input: '' }, 'calendar_tick'), turn(3, { player_input: '' })]) === 1
+    && continueRun([opening, turn(2, { player_input: '' }, 'travel'), turn(3, { player_input: '' })]) === 1)
+  const easing = soloAdultRule({ characterName: 'Elira', playerGender: 'unknown', continueRun: ADULT_FADE_AFTER_CONTINUES })
+  const notYet = soloAdultRule({ characterName: 'Elira', playerGender: 'unknown', continueRun: ADULT_FADE_AFTER_CONTINUES - 1 })
+  check('adult rule eases slightly only after a long continue run', ADULT_FADE_AFTER_CONTINUES === 3 && easing.includes('Ease it slightly') && !easing.includes('give it real heat')
+    && notYet === rule && notYet.includes('give it real heat') && !notYet.includes('Ease it slightly'))
+  check('the easing never ends the scene or cuts away', easing.includes("Don't end the scene or cut away abruptly") && easing.includes('never name genitals'))
 }
 const closeFriend = relationshipInitializationFromEvidence(
   { kind: 'close_friend', evidence: 'my close friend' },

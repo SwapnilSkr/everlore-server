@@ -22,7 +22,7 @@ import {
   type ChoiceHedgeRoute,
   type TailModelCallStage,
 } from '../../src/models/generation-log.model'
-import { buildPrompt, soloAdultRule, withAdultRule } from '../../src/utils/prompt-builder'
+import { buildPrompt, continueRun, soloAdultRule, withAdultRule } from '../../src/utils/prompt-builder'
 import { storyPlayerGender } from '../../src/models/player-gender'
 import { lengthMaxTokens } from '../../src/utils/narrative-styles'
 import { NSFW_MODE } from '../../src/utils/chat-modes'
@@ -1229,7 +1229,11 @@ ${
   const isNsfwTurn = sceneClassification === 'nsfw'
   // Only the adult narrator gets the adult rule, so a normal turn's prompt is unchanged.
   const narrationPrompt = isNsfwTurn
-    ? withAdultRule(prompt, soloAdultRule({ characterName: session.is_sentient ? protagonistCard?.canonical_name : undefined, playerGender: turnPlayerGender }))
+    ? withAdultRule(prompt, soloAdultRule({
+      characterName: session.is_sentient ? protagonistCard?.canonical_name : undefined, playerGender: turnPlayerGender,
+      // This turn counts too when it is itself a Continue.
+      continueRun: isContinuation ? continueRun(recentEvents) + 1 : 0,
+    }))
     : prompt
   let modelId = isNsfwTurn
     ? session.model_preferences?.narration_nsfw || AI_MODELS.narrationNsfw
