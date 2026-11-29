@@ -2113,7 +2113,7 @@ await check('adult prompt gives every member the same heat rule whatever the bon
   const yes = buildAddressedStatic({ ...template, members, player: playerName }, low), no = buildAddressedStatic({ ...template, members, player: playerName }, high)
   assert.equal(yes, no)
   assert(yes.includes(heatRule(members[2].name, playerName)))
-  for (const rule of ['out of the blue', 'Never a lecture', 'never anatomy', 'cut away', 'still never says one', 'physically possible']) assert(yes.includes(rule), rule)
+  for (const rule of ['out of the blue', 'Never a lecture', 'never anatomy', 'cut away', 'still never says one', 'physically possible', 'never "fuck" or any other slang for sex itself']) assert(yes.includes(rule), rule)
 })
 // The solo adult reply's examples line (2026-11-29: heat, not "the acts themselves, in the first message").
 const SOLO_MARK = 'the way these sound, in new words: "'
@@ -4479,7 +4479,8 @@ await check('nway legacy adult request publish and event retain pre-scene shape 
     shown: shown.map(frame => ({ ...frame, instanceId: 'fixture', eventId: 'fixture', lines: (frame.lines as Row[]).map(({ shownAt: _shown, line_id: _identity, ...line }) => line) })) }
   const hash = createHash('sha256').update(JSON.stringify(trace)).digest('hex')
   // Re-pinned 2026-11-29: the adult prompt now carries the heat rule.
-  assert.equal(hash, 'b3bb9a24349f8aed713690cea8a5b1d761a54ff1839dca1ea754c14572881802', hash)
+  // Re-pinned 2026-11-30: the heat rule bars sexual "fuck" (the swear stays fine); nothing else moved.
+  assert.equal(hash, '1726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c', hash)
 })
 
 await check('nway rewind deletion remove scene fields and real group memory never gains private_to', async () => {
