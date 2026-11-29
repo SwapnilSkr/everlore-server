@@ -19,6 +19,7 @@ import { env } from '../config/env'
  *  narrationNsfw        cognitivecomputations/dolphin-mistral-24b-venice-edition yes OpenRouter NARRATION_NSFW_MODEL
  *  metadata             gpt-4o-mini                  no         OpenRouter MODEL_METADATA
  *  choices              deepseek/deepseek-v4.1-flash-1017 no     OpenRouter MODEL_CHOICES
+ *  deathsDecision       openai/gpt-6-luna-decisions  —          OpenRouter MODEL_DEATHS_DECISION (decisions endpoint; backup typesafe/jev-1.14, MODEL_DEATHS_DECISION_BACKUP)
  *  memoryCuration       gpt-4o-mini                  no         OpenRouter MODEL_MEMORY_CURATION
  *  sceneSummary         gpt-4o-mini                  no         OpenRouter MODEL_SCENE_SUMMARY
  *  codexExtraction      gpt-4o-mini                  no         OpenRouter MODEL_CODEX_EXTRACTION
@@ -57,6 +58,14 @@ export const AI_MODELS = {
 
   /** Writes the tap-to-play buttons. Fast and cheap; one retry goes to `metadata`. */
   choices: env.MODEL_CHOICES,
+
+  /** Who died or came back this turn: a decision model (pick-one answers with
+   *  probabilities, no text). Owner, 2026-11-29: replaces gpt-4o-mini for the
+   *  deaths check. Tested 21/21 deaths, 0 false on 93 turns (report in
+   *  .agents/reports/deaths-decision-2026-11-29/). */
+  deathsDecision: process.env.MODEL_DEATHS_DECISION || 'openai/gpt-6-luna-decisions',
+  /** The backup when the first answer is slow or fails: fastest, and 0 false. */
+  deathsDecisionBackup: process.env.MODEL_DEATHS_DECISION_BACKUP || 'typesafe/jev-1.14',
 
   /** Extracts long-term memories from a completed turn. */
   memoryCuration: process.env.MODEL_MEMORY_CURATION || 'gpt-4o-mini',

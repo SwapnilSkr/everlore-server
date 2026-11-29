@@ -483,9 +483,12 @@ await check('(o) the deaths extractor reports only names from its candidates', a
   const extractor = await readFile(new URL('../worker/lib/character-lifecycle-extractor.ts', import.meta.url), 'utf8')
   assert.ok(extractor.includes(".filter((card) => !card.is_protagonist && card.canonical_name)\n    .map((card) => ({ name: card.canonical_name,"),
     'candidates must be the non-protagonist canonical names')
-  assert.ok(extractor.includes("const name = byName.get(normalizeEntityName(String((change as any).name || '')))"),
-    'a reported name must be looked up in the candidates')
-  assert.ok(extractor.includes('if (!name || !evidence) continue'), 'an unknown name must be dropped')
+  // A decision model only picks among options; the name it is asked about is
+  // the candidate's own, and that is the only name a change can carry.
+  assert.ok(extractor.includes('changed.push({ name: card.name, state: lifeState, p })'),
+    'a change must carry the candidate\'s own name')
+  assert.ok(extractor.includes('        name: change.name,\n        name_normalized: normalizeEntityName(change.name),'),
+    'the recorded name must be that change\'s name')
 })
 
 if (fail > 0) {
@@ -590,7 +593,7 @@ async function runBites() {
     {
       name: '(o) the extractor keeps a name off the cast list',
       check: '(o) the deaths extractor reports only names from its candidates',
-      edits: [['worker/lib/character-lifecycle-extractor.ts', 'if (!name || !evidence) continue', 'if (!evidence) continue']],
+      edits: [['worker/lib/character-lifecycle-extractor.ts', 'changed.push({ name: card.name, state: lifeState, p })', 'changed.push({ name: String(answer?.choice || card.name), state: lifeState, p })']],
     },
   ]
 

@@ -1657,7 +1657,10 @@ await check('story prompt fixed fixture hashes unchanged; only group kind hands 
   // move, so re-hashed the same way.
   // deaths-hedge records `deaths_hedged` when the deaths call's backup request
   // went out; the group-only handoff still did not move, so re-hashed.
-  assert.equal(createHash('sha256').update(originalStory).digest('hex'), '18540acbc382b0e8c70a92191b28684309db839bc0cfbd6e128016a2b14ba68f')
+  // deaths-decision (2026-11-29) hands the deaths check the whole player line
+  // and the two earlier turns: seven added lines in that call's options only.
+  // The group-only handoff did not move; re-hashed the same way.
+  assert.equal(createHash('sha256').update(originalStory).digest('hex'), 'd8b1ec4ecc3d814149e2155d905c94f5f935074bf45c64552a0df48f7823eb0d')
   const before = await readFile(new URL('../src/utils/prompt-builder.ts', import.meta.url), 'utf8')
   // rl-3r: the continuity player half and `openingSceneCanon` now read through
   // `witnessOf`, so this source moved while the prompt it EMITS did not —

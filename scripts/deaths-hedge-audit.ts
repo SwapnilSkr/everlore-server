@@ -12,10 +12,12 @@
  *   (d) both fail: the last error is thrown, after exactly two requests.
  *   (e) `hedgeMs` 0: one request only, however slow.
  *   (f) never more than two requests.
+ *   (h) each request is told its attempt number, so the backup can go to a
+ *       different model.
  * And, read as text:
- *   (g) the deaths extractor sends its request through `hedgedCall` with the
- *       signal and `DEATHS_HEDGE_MS`, the default is 2500, and the processor
- *       logs `deaths_hedged`.
+ *   (g) the deaths check sends its request through `hedgedCall` with the
+ *       signal and `DEATHS_HEDGE_MS`, the backup goes to the backup decision
+ *       model, the default is 1500, and the processor logs `deaths_hedged`.
  *
  *   bun --no-env-file run scripts/deaths-hedge-audit.ts
  *   bun --no-env-file run scripts/deaths-hedge-audit.ts --bites
@@ -47,7 +49,9 @@ function script(steps: Array<{ ms: number; value?: string; error?: string }>) {
   const signals: AbortSignal[] = []
   const startedAt: number[] = []
   const t0 = Date.now()
-  const call = (signal: AbortSignal) => {
+  const attempts: number[] = []
+  const call = (signal: AbortSignal, attempt: number) => {
+    attempts.push(attempt)
     const step = steps[signals.length]
     signals.push(signal)
     startedAt.push(Date.now() - t0)
@@ -57,7 +61,7 @@ function script(steps: Array<{ ms: number; value?: string; error?: string }>) {
       signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')) }, { once: true })
     })
   }
-  return { call, signals, startedAt, t0 }
+  return { call, signals, startedAt, t0, attempts }
 }
 
 await check('(a) a fast answer makes one request and no backup', async () => {
@@ -113,14 +117,21 @@ await check('(f) never more than two requests, even when both are slow', async (
   assert.equal(s.signals.length, 2)
 })
 
-await check('(g) the deaths extractor uses hedgedCall with the signal and DEATHS_HEDGE_MS; default 2500; the turn log records it', async () => {
+await check('(h) each request is told its attempt number: 0 first, 1 backup', async () => {
+  const s = script([{ ms: 3000, value: 'stuck' }, { ms: 20, value: 'backup' }])
+  await hedgedCall(s.call, { hedgeMs: 50 })
+  assert.deepEqual(s.attempts, [0, 1])
+})
+
+await check('(g) the deaths check uses hedgedCall with the signal and DEATHS_HEDGE_MS, the backup model on attempt 1; default 1500; the turn log records it', async () => {
   const extractor = await readFile(new URL('../worker/lib/character-lifecycle-extractor.ts', import.meta.url), 'utf8')
-  assert.ok(extractor.includes("const raw = await hedgedCall((signal) => callLLM({\n      signal,\n      model: AI_MODELS.metadata,\n      purpose: 'character_deaths',"),
-    'the deaths request must go through hedgedCall and pass its signal')
-  assert.ok(extractor.includes('{ hedgeMs: params.hedgeMs ?? env.DEATHS_HEDGE_MS, onHedge: params.onHedge })'),
+  assert.ok(extractor.includes('model: attempt === 0 ? AI_MODELS.deathsDecision : AI_MODELS.deathsDecisionBackup,'),
+    'the backup request must go to the backup decision model')
+  assert.ok(/callDecision\(\{[\s\S]{0,400}?\n\s+signal,\n/.test(extractor), 'the deaths request must pass its signal')
+  assert.ok(extractor.includes('{ hedgeMs, onHedge: params.onHedge }') && extractor.includes('const hedgeMs = params.hedgeMs ?? env.DEATHS_HEDGE_MS'),
     'the backup time must come from DEATHS_HEDGE_MS')
   const env = await readFile(new URL('../src/config/env.ts', import.meta.url), 'utf8')
-  assert.ok(env.includes("DEATHS_HEDGE_MS: '2500',"), 'default 2500 ms')
+  assert.ok(env.includes("DEATHS_HEDGE_MS: '1500',"), 'default 1500 ms')
   const processor = await readFile(new URL('../worker/processors/generation.processor.ts', import.meta.url), 'utf8')
   assert.ok(processor.includes('onHedge: () => { deathsHedged = true },'), 'the processor must hear the backup')
   assert.ok(processor.includes('...(deathsHedged ? { deaths_hedged: true } : {}),'), 'the turn log must record it')
@@ -145,7 +156,9 @@ async function runBites() {
     { name: 'an early failure waits for the backup time', check: '(c)', file: helper, from: '            if (timer) clearTimeout(timer)\n            launch()', to: '            void 0' },
     { name: 'all failures resolve instead of throwing', check: '(d)', file: helper, from: 'reject(lastError)', to: 'resolve(undefined as T)' },
     { name: 'hedgeMs 0 still sends a backup', check: '(e)', file: helper, from: 'const maxRequests = opts.hedgeMs > 0 ? 2 : 1', to: 'const maxRequests = 2' },
-    { name: 'the extractor drops the signal', check: '(g)', file: extractor, from: "callLLM({\n      signal,\n      model: AI_MODELS.metadata,", to: "callLLM({\n      model: AI_MODELS.metadata," },
+    { name: 'the attempt number is not passed', check: '(h)', file: helper, from: 'call(controller.signal, attempt).then(', to: 'call(controller.signal, 0).then(' },
+    { name: 'the extractor drops the signal', check: '(g)', file: extractor, from: '          questions,\n          signal,\n', to: '          questions,\n' },
+    { name: 'the backup repeats the first model', check: '(g)', file: extractor, from: 'attempt === 0 ? AI_MODELS.deathsDecision : AI_MODELS.deathsDecisionBackup', to: 'AI_MODELS.deathsDecision' },
   ]
   try {
     await cp(join(server, 'src'), join(root, 'src'), { recursive: true })

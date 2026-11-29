@@ -8,9 +8,12 @@
  * request has failed, the last error is thrown, exactly as one call would.
  *
  * `hedgeMs <= 0` turns the backup off: one request, today's behaviour.
+ *
+ * `call` gets the attempt number (0 first, 1 backup), so a backup can go to a
+ * different model instead of repeating the first one.
  */
 export async function hedgedCall<T>(
-  call: (signal: AbortSignal) => Promise<T>,
+  call: (signal: AbortSignal, attempt: number) => Promise<T>,
   opts: {
     hedgeMs: number
     /** Fired once, when the backup request goes out. */
@@ -32,12 +35,13 @@ export async function hedgedCall<T>(
     }
     const launch = () => {
       if (done || started >= maxRequests) return
-      const isBackup = started > 0
+      const attempt = started
+      const isBackup = attempt > 0
       started++
       if (isBackup) opts.onHedge?.()
       const controller = new AbortController()
       controllers.push(controller)
-      call(controller.signal).then(
+      call(controller.signal, attempt).then(
         (value) => {
           if (done) return
           finish()

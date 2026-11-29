@@ -67,7 +67,7 @@ let failPurpose: string | null = null
 const CHOICE_METADATA_TEXT = JSON.stringify({ choices: [{ label: 'Wait', kind: 'act', send: '*I wait.*' }], milestone: null })
 
 mock.module('../src/ai', () => ({
-  AI_MODELS: { metadata: 'audit-metadata', choices: 'audit-choices' },
+  AI_MODELS: { metadata: 'audit-metadata', choices: 'audit-choices', deathsDecision: 'audit-deaths', deathsDecisionBackup: 'audit-deaths-backup' },
   callLLM: async (opts: { purpose?: string }) => {
     const purpose = String(opts.purpose || '')
     const ms = CALL_MS[purpose] ?? 0
@@ -75,6 +75,18 @@ mock.module('../src/ai', () => ({
     await Bun.sleep(ms)
     if (purpose === failPurpose) throw new Error(`${purpose} failed`)
     return purpose === 'choice_metadata' ? CHOICE_METADATA_TEXT : '{}'
+  },
+}))
+
+// The deaths check is a decision model (2026-11-29), on its own client.
+mock.module('../src/ai/decisions', () => ({
+  callDecision: async (opts: { purpose?: string }) => {
+    const purpose = String(opts.purpose || '')
+    const ms = CALL_MS[purpose] ?? 0
+    calls.push({ purpose, ms })
+    await Bun.sleep(ms)
+    if (purpose === failPurpose) throw new Error(`${purpose} failed`)
+    return {}
   },
 }))
 

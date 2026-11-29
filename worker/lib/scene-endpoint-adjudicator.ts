@@ -84,6 +84,13 @@ const WORD_START = '(?<![\\p{L}\\p{N}_])'
 const WORD_END = '(?![\\p{L}\\p{N}_])'
 const wholeWord = (word: string) => new RegExp(`${WORD_START}${escapeRe(word)}${WORD_END}`, 'u')
 
+/** The WHOLE phrase, as whole words: "the lighthouse keeper" for the role
+ *  "lighthouse keeper", never a stray "keeper" or "year" out of a long role. */
+export function excerptHasPhrase(phrase: string, text: string): boolean {
+  const p = comparable(phrase)
+  return p.length >= 3 && wholeWord(p).test(comparable(text))
+}
+
 export function excerptNamesPerson(name: string, evidence: string): boolean {
   const hay = comparable(evidence)
   if (!hay) return false

@@ -1,8 +1,9 @@
-import { callLLM, AI_MODELS } from '../../src/ai'
+import { AI_MODELS } from '../../src/ai'
+import { callDecision, type DecisionChoiceQuestion } from '../../src/ai/decisions'
 import type { CharacterLifecycleDeltaDoc } from '../../src/models/world-event.model'
 import { normalizeEntityName } from '../../src/services/entity-graph.service'
 import { log } from '../../src/utils/logger'
-import { excerptNamesPerson, excerptShowsSubjectPredicate, narrationOnly } from './scene-endpoint-adjudicator'
+import { excerptHasPhrase, excerptNamesPerson, excerptShowsSubjectPredicate, narrationOnly } from './scene-endpoint-adjudicator'
 import { env } from '../../src/config/env'
 import { hedgedCall } from './hedged-call'
 
@@ -17,31 +18,11 @@ function cleanSpan(sentence: string): string {
   return sentence.replace(/\*/g, '').trim().replace(/^(?:\.{3}|…)\s*/, '').replace(/\s*(?:\.{3}|…)$/, '').trim()
 }
 
-const SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    changes: {
-      type: 'array',
-      maxItems: 4,
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          name: { type: 'string' },
-          state: { type: 'string', enum: ['deceased', 'alive'] },
-          source: { type: 'string', enum: ['player', 'narration'] },
-          evidence: { type: 'string' },
-          confidence: { type: 'number' },
-        },
-        required: ['name', 'state', 'source', 'evidence', 'confidence'],
-      },
-    },
-  },
-  required: ['changes'],
-}
-
 /**
+ * NOT USED BY THE LIVE CHECK since 2026-11-29 (a decision model now decides;
+ * see `extractLifecycleChanges`). Kept for `scripts/repair-false-deaths.ts`
+ * and the citation audit, which re-check stored deaths against their sentence.
+ *
  * Does this excerpt actually establish THIS person's death? Returns the single
  * NARRATION SENTENCE that establishes it, or null.
  *
@@ -216,57 +197,94 @@ export function verifyDeathCitation(params: {
 }
 
 /**
- * Take the payload out of a response that echoed the SCHEMA back instead —
- * `{"type":"object","properties":{"deaths":[…]}}` rather than `{"deaths":[…]}`.
- *
- * This is not hypothetical tolerance. Over the whole `extractor_raw` corpus the
- * echo rate is:
- *
- *   character_deaths      27.65%
- *   scene_endpoint         0%
- *   scene_witness          0%
- *   choice_metadata        0%
- *   entity_adjudication    0%
- *   player_interaction     0%
- *
- * Only this extractor, and better than one call in four. `parsed.deaths` was
- * simply `undefined` on those, so a real death vanished with no error, no log
- * and no dead-letter — the failure looked exactly like "nobody died". Whatever
- * makes this prompt attract the echo, the shape is unmistakable and unwrapping
- * it costs nothing: a genuine payload has no `properties` key.
+ * The rules every cast question is asked under. Wording "C2", tested
+ * 2026-11-29 on 93 turns in en/pt/es (real test-save turns plus hand-labelled
+ * deaths, returns and traps, eight of them written before any tuning):
+ * 21/21 deaths, 0 false, 4/4 returns, identical in two runs. The earlier
+ * wordings missed a body plus a character's "he's dead" and let set-up lies
+ * and faked deaths through. Test material: .agents/reports/deaths-decision-2026-11-29/.
  */
-function unwrapSchemaEcho(parsed: any): { changes?: Array<Record<string, unknown>> } {
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed.changes) && parsed.properties && typeof parsed.properties === 'object')
-    return parsed.properties
-  return parsed || {}
+const DEATH_RULES =
+  `Count only what the narration or the player's own narration establishes as fact in this turn. ` +
+  `A threat, a wish, a hypothetical, a metaphor ("dead to me", "dead tired"), a story told by a character, ` +
+  `a faked death, a near-death they survive, a mention of a death that happened before this turn, ` +
+  `or a character's claim the narration does not confirm is no change. ` +
+  `Decide as a careful reader would by the end of this turn, using the earlier turns as background. ` +
+  `A character saying someone is dead counts when the narration backs it (a body, no breath or pulse, ` +
+  `eyes closed for them, a covered face, a shroud, a burial) and nothing in this turn or the earlier ones ` +
+  `shows it is a lie, a bluff, a trick, a plan, a play or a dream. When the earlier turns set up a faked death, ` +
+  `a lie or a plan, the "death" is no change. A ghost or a memory of someone is no change. ` +
+  `If this turn treats a person as already dead (a burial, a funeral, a mass for them) and the earlier turns ` +
+  `show how they died, that counts as died.`
+
+/** A pick at or above this is a change. The test's closest true calls sat at
+ *  0.61 (a death) and 0.28 (a stage death), so 0.5 has room on both sides. */
+const DECIDE_AT = 0.5
+/** How many earlier turns the check reads. Two was what was tested. */
+const EARLIER_TURNS = 2
+/** The decisions endpoint takes at most 255 options per question. */
+const MAX_EVIDENCE_SENTENCES = 120
+
+/**
+ * The person as the question names them: "Aldric (also called father; blacksmith)".
+ * The story may call them only by a kinship word or their role, and the model
+ * can only connect "your father" to Aldric if the question says who he is.
+ */
+function whoIs(card: { name: string; aliases: string[]; role: string }): string {
+  const key = normalizeEntityName(card.name)
+  const others = [...new Set(card.aliases.map((a) => a.trim()).filter((a) => a && normalizeEntityName(a) !== key))].slice(0, 3)
+  const parts = [
+    ...(others.length ? [`also called ${others.join(', ')}`] : []),
+    ...(card.role ? [card.role.slice(0, 80)] : []),
+  ]
+  return parts.length ? `${card.name} (${parts.join('; ')})` : card.name
+}
+
+/** Sentences of one text, on punctuation and line breaks only. The italics
+ *  asterisks go first: "…he is still.* *Wren kneels…" has no space after the
+ *  full stop until they do. */
+function sentencesOf(text: string): string[] {
+  return String(text || '')
+    .replace(/\*/g, ' ')
+    .split(/(?<=[.!?…])\s+|\n+/)
+    .map((sentence) => cleanSpan(sentence))
+    .filter((sentence) => sentence.length >= 2)
 }
 
 /**
  * Who lived and who died on this turn — in BOTH directions, from BOTH authors.
  *
- * Three rules decide what is written down, and they are deliberately unequal.
+ * A DECISION MODEL answers one pick-one question per cast member: the living
+ * get "died / no change", the dead get "came back / no change" (ONLY THE DEAD
+ * CAN COME BACK is built into the options, not checked afterwards). It sees
+ * this turn and the two before it, so a "he" named last turn, a lie set up
+ * last turn, or a funeral for someone the check missed can all be judged.
  *
- * 1. THE PLAYER'S PEN IS LAW. Anything the player authored inside *asterisks*
- *    is canon the moment they write it. If they write *Marn coughs and sits
- *    up*, Marn is alive; if they write *the knife goes into his throat*, he is
- *    dead. This is their story. The excerpt must be their own words and must
- *    name the person — that is all. It is never weighed against the narrator,
- *    who may not have caught up yet.
+ * It replaced a gpt-4o-mini extractor (owner, 2026-11-29) that wrote its own
+ * evidence sentence and had to be cross-examined by the citation stack; that
+ * stack refused most real deaths because narration says "him" (2 of 13 on the
+ * test set). A decision model cannot write anything — it only picks among
+ * options the code wrote — so the checks that are left are structural:
  *
- * 2. KILLING IS HELD TO A HIGHER BAR THAN SAVING. A death from NARRATION must
- *    survive the full citation stack, because burying the wrong person takes
- *    them out of the story. A revival only restores someone, so it needs the
- *    excerpt to be real and to name them — nothing more. Asymmetric on purpose:
- *    the two mistakes do not cost the same.
- *
- * 3. A DEATH IS NOT A TOMBSTONE. "The body in the coat wasn't his." "She was
- *    still breathing when they found her." The story is allowed to take a death
- *    back, and until now it had no way to say so.
+ * 1. ONLY THE NAMED ARE ASKED: someone named in this turn or the two it reads.
+ *    A turn that names nobody makes no call.
+ * 2. THE EVIDENCE IS A REAL SENTENCE, chosen by a second pick-one question
+ *    from this turn's own sentences, asked only on the rare turn that changed
+ *    someone. A sentence from the player's lines makes the source "player".
+ * 3. A DEATH IS NOT A TOMBSTONE. "The body in the coat wasn't his." The story
+ *    is allowed to take a death back.
  */
 export async function extractLifecycleChanges(params: {
   prose: string
+  /** What the player authored inside *asterisks* this turn. */
   playerNarration?: string[]
-  candidates: Array<{ canonical_name: string; aliases?: string[]; is_protagonist?: boolean }>
+  /** The player's whole line this turn; falls back to `playerNarration`. */
+  playerTurn?: string
+  /** The turns before this one, oldest first. Only the last two are read. */
+  earlierTurns?: Array<{ player: string; prose: string }>
+  /** `role` is the card's role ("lighthouse keeper"), used to tell who an
+   *  unnamed "the keeper" is; kinship labels ("father") arrive as aliases. */
+  candidates: Array<{ canonical_name: string; aliases?: string[]; role?: string; is_protagonist?: boolean }>
   /** Who is currently marked dead. Only these people can be brought back. */
   deceasedNames?: string[]
   sequence: number
@@ -282,13 +300,12 @@ export async function extractLifecycleChanges(params: {
   const prose = String(params.prose || '').trim()
   const authored = (params.playerNarration || []).map((f) => String(f || '').trim()).filter(Boolean)
   const playerText = authored.join('\n')
-  // Everyone the save knows, the protagonist too: who a "he" can point back to.
-  const cast = params.candidates.flatMap((card) => [card.canonical_name, ...(card.aliases || [])]).filter(Boolean)
+  const playerTurn = String(params.playerTurn || '').trim() || playerText
   const candidates = params.candidates
     .filter((card) => !card.is_protagonist && card.canonical_name)
-    .map((card) => ({ name: card.canonical_name, aliases: card.aliases || [] }))
+    .map((card) => ({ name: card.canonical_name, aliases: card.aliases || [], role: String(card.role || '').trim() }))
   // An abstention with no trace is how this extractor hid for months. Say why.
-  if ((!prose && !playerText) || !candidates.length) {
+  if ((!prose && !playerTurn) || !candidates.length) {
     log.info('lifecycle.skipped', {
       sequence: params.sequence,
       reason: !candidates.length ? 'no_candidates' : 'no_text',
@@ -296,116 +313,111 @@ export async function extractLifecycleChanges(params: {
     })
     return []
   }
+  const earlier = (params.earlierTurns || [])
+    .slice(-EARLIER_TURNS)
+    .map((turn) => ({ player_turn: String(turn.player || ''), narration: String(turn.prose || '') }))
+    .filter((turn) => turn.player_turn || turn.narration)
+  const state: Record<string, unknown> = {
+    player_turn: playerTurn,
+    narration: prose,
+    ...(earlier.length ? { earlier_turns: earlier } : {}),
+  }
+  // ONLY THE NAMED ARE ASKED. A person never named in this turn or the two it
+  // reads cannot be shown dying in it, so they are not asked about, and a turn
+  // that names nobody makes no call at all. The earlier turns count: "He
+  // drops, the rope snaps taut" names nobody, and the man was named last turn.
+  const readText = [playerTurn, prose, ...earlier.flatMap((t) => [t.player_turn, t.narration])].join('\n')
+  // A ROLE COUNTS AS A MENTION only as its whole phrase: "the lighthouse keeper"
+  // for Bram the lighthouse keeper. Asking one more person is safe — the model
+  // still judges — but a stray word out of a long role would ask on every turn.
+  const named = candidates.filter((card) =>
+    [card.name, ...card.aliases].some((surface) => excerptNamesPerson(surface, readText)) ||
+    (card.role !== '' && excerptHasPhrase(card.role, readText)))
+  if (!named.length) {
+    log.info('lifecycle.skipped', { sequence: params.sequence, reason: 'no_one_named', candidates: candidates.length })
+    return []
+  }
+  const deceased = new Set((params.deceasedNames || []).map((n) => normalizeEntityName(n)).filter(Boolean))
+  const hedgeMs = params.hedgeMs ?? env.DEATHS_HEDGE_MS
+  const ask = (questions: Record<string, DecisionChoiceQuestion>) =>
+    hedgedCall(
+      (signal, attempt) =>
+        callDecision({
+          model: attempt === 0 ? AI_MODELS.deathsDecision : AI_MODELS.deathsDecisionBackup,
+          role: attempt === 0 ? 'primary' : 'hedge',
+          purpose: 'character_deaths',
+          state,
+          questions,
+          signal,
+        }),
+      { hedgeMs, onHedge: params.onHedge },
+    )
+
   const startedAt = Date.now()
   try {
-    // A stuck answer once held the turn's buttons for 10.7 s (test stack,
-    // 2026-11-28): one identical backup request after `DEATHS_HEDGE_MS`.
-    const raw = await hedgedCall((signal) => callLLM({
-      signal,
-      model: AI_MODELS.metadata,
-      purpose: 'character_deaths',
-      temperature: 0,
-      maxTokens: 260,
-      responseSchema: SCHEMA,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Report explicit changes to whether a known NPC is alive, from this turn only.\n' +
-            'state "deceased" = they died in this passage. state "alive" = they are established as living after being thought dead (a body was misidentified, a wound was survivable, they wake, they return).\n' +
-            'source "player" = established by PLAYER NARRATION. source "narration" = established by STORY PROSE.\n' +
-            'Return [] for threats, attempts, hypotheticals, wishes, metaphor ("dead to me", "dead weight"), references to a death that happened earlier, uncertain reports, dialogue claims the narration does not confirm, and any player/protagonist character.\n' +
-            'evidence must be ONE sentence copied exactly and contiguously from the source you named, which names the character and states what became of them.',
-        },
-        {
-          role: 'user',
-          content:
-            `KNOWN NPCS (use canonical name only):\n${candidates
-              .map((card) => `- ${card.name}${card.aliases.length ? ` (aliases: ${card.aliases.join(', ')})` : ''}`)
-              .join('\n')}` +
-            (playerText ? `\n\nPLAYER NARRATION (what the player authored this turn):\n${playerText}` : '') +
-            `\n\nSTORY PROSE:\n${prose}`,
-        },
-      ],
-    }), { hedgeMs: params.hedgeMs ?? env.DEATHS_HEDGE_MS, onHedge: params.onHedge })
-    params.onRaw?.(raw)
-    const parsed = unwrapSchemaEcho(JSON.parse(raw))
-    const byName = new Map(candidates.map((candidate) => [normalizeEntityName(candidate.name), candidate.name]))
-    const deceased = new Set((params.deceasedNames || []).map((n) => normalizeEntityName(n)).filter(Boolean))
-    const out: CharacterLifecycleDeltaDoc[] = []
-    for (const change of parsed.changes || []) {
-      const name = byName.get(normalizeEntityName(String((change as any).name || '')))
-      const evidence = String((change as any).evidence || '').trim()
-      const state = String((change as any).state || '')
-      const source = String((change as any).source || 'narration') === 'player' ? 'player' : 'narration'
-      const confidence = Number((change as any).confidence)
-      if (!name || !evidence) continue
-      if (state !== 'deceased' && state !== 'alive') continue
-      if (!Number.isFinite(confidence) || confidence < 0.82) continue
-      // ONLY THE DEAD CAN COME BACK. Asked "who changed?", the model reports
-      // living people as alive — "Deshi stared, his own trembling hands going
-      // still" was returned as a revival for a man who had never died. Harmless
-      // as a write (setting alive on the living is a no-op) but it is noise in
-      // the ledger and in the log, and a rule that reads plainly is worth more
-      // than one that relies on the write being idempotent.
-      if (state === 'alive' && !deceased.has(normalizeEntityName(name))) {
-        log.info('lifecycle.refused', { sequence: params.sequence, name, state, source, reason: 'not_dead' })
-        continue
+    // The keys are minted here; the model only ever picks among them.
+    const questions: Record<string, DecisionChoiceQuestion> = {}
+    named.forEach((card, i) => {
+      const dead = deceased.has(normalizeEntityName(card.name))
+      questions[`p${i}`] = {
+        type: 'choice',
+        instructions: `What became of ${whoIs(card)} in THIS turn of the story? ${DEATH_RULES}`,
+        criteria: dead
+          ? { returned: `${card.name}, who was thought dead, is established in this turn as alive.`, none: `Nothing changes about whether ${card.name} is alive.` }
+          : { died: `${card.name} dies in this turn, or this turn makes plain a death the earlier turns showed.`, none: `Nothing changes about whether ${card.name} is alive.` },
       }
-      const aliases = candidates.find((c) => c.name === name)?.aliases || []
+    })
+    const answers = await ask(questions)
+    params.onRaw?.(JSON.stringify(answers))
 
-      let cited: string | null = null
-      if (source === 'player') {
-        // RULE 1. The player wrote it, so there is nothing to verify except that
-        // these are really their words and they really named this person. No
-        // subject-predicate test: the player is not a witness being cross-examined,
-        // they are the author.
-        cited = findAuthoredCitation({ name, aliases, evidence, text: playerText, cast })
-      } else if (state === 'alive') {
-        // RULE 2, the lenient half. Bringing someone back only restores them.
-        cited = findAuthoredCitation({ name, aliases, evidence, text: narrationOnly(prose), cast })
-      } else {
-        // RULE 2, the strict half. A death from narration must survive the
-        // full stack — verbatim, names them, and shows them as the subject.
-        //
-        // (b) THE EXCERPT MUST NAME THE PERSON IT BURIES. The only checks here
-        // were once "the span is verbatim" and "confidence >= 0.82", and live
-        // that killed an entire world's cast:
-        //
-        //   Ollen  <- "The mud took it last full moon."      (it = a PILING)
-        //   Marn   <- "The Harbourmaster's gone, remember?"  (a DIFFERENT person)
-        //
-        // Neither excerpt contains the name of the character it was used to kill.
-        // And a death asserted only INSIDE QUOTATION MARKS is a character's
-        // claim, not a narrator-established fact — "Deshi's gone back up" buried
-        // a floor manager who had walked upstairs. `gone` is a departure and a
-        // euphemism at once; no word list separates them, but which side of the
-        // quotation marks it falls on is punctuation.
-        cited = findDeathCitation({ name, aliases, evidence, prose, cast })
-      }
-      if (!cited) {
-        log.info('lifecycle.refused', { sequence: params.sequence, name, state, source, evidence: evidence.slice(0, 120) })
-        continue
-      }
+    const changed: Array<{ name: string; state: 'deceased' | 'alive'; p: number }> = []
+    named.forEach((card, i) => {
+      const answer = answers[`p${i}`]
+      const [option, lifeState] = deceased.has(normalizeEntityName(card.name))
+        ? (['returned', 'alive'] as const)
+        : (['died', 'deceased'] as const)
+      const p = answer?.probabilities[option] ?? 0
+      if (p < DECIDE_AT) return
+      changed.push({ name: card.name, state: lifeState, p })
+    })
+    if (!changed.length) return []
 
-      const key = normalizeEntityName(name)
-      const existing = out.findIndex((item) => item.name_normalized === key)
-      const delta: CharacterLifecycleDeltaDoc = {
-        name,
-        name_normalized: key,
-        state,
+    // Which sentence shows it — a pick among this turn's own sentences.
+    const playerSentences = sentencesOf(playerTurn)
+    const options = [...playerSentences, ...sentencesOf(prose)].slice(0, MAX_EVIDENCE_SENTENCES)
+    let evidence: Record<string, { choice: string }> = {}
+    if (options.length >= 2) {
+      const criteria = Object.fromEntries(options.map((sentence, i) => [`s${i}`, sentence.slice(0, 300)]))
+      const evidenceQuestions: Record<string, DecisionChoiceQuestion> = {}
+      changed.forEach((change, i) => {
+        evidenceQuestions[`e${i}`] = {
+          type: 'choice',
+          instructions: `Which sentence of this turn best shows that ${change.name} ${change.state === 'deceased' ? 'died' : 'is alive after all'}?`,
+          criteria,
+        }
+      })
+      // A failed evidence pick still records the change; the sentence is a label, not the verdict.
+      evidence = await ask(evidenceQuestions).catch(() => ({}))
+    }
+
+    return changed.map((change, i) => {
+      const pick = options.length === 1 ? 's0' : evidence[`e${i}`]?.choice
+      const index = pick ? Number(pick.slice(1)) : -1
+      const cited = index >= 0 ? options[index] || '' : ''
+      const source: 'player' | 'narration' = index >= 0 && index < playerSentences.length ? 'player' : 'narration'
+      log.info('lifecycle.recorded', { sequence: params.sequence, name: change.name, state: change.state, source, p: change.p, evidence: cited.slice(0, 120) })
+      return {
+        name: change.name,
+        name_normalized: normalizeEntityName(change.name),
+        state: change.state,
         evidence: cited,
         sequence: params.sequence,
         source,
       }
-      // The player outranks the narrator on the same turn: they may write
-      // someone up off the floor in the same breath the prose lays them on it.
-      log.info('lifecycle.recorded', { sequence: params.sequence, name, state, source, evidence: cited.slice(0, 120) })
-      if (existing < 0) out.push(delta)
-      else if (source === 'player' && out[existing].source !== 'player') out[existing] = delta
-    }
-    return out
-  } catch {
+    })
+  } catch (error) {
+    // Both requests failed: nobody is recorded this turn. Say so.
+    log.warn('lifecycle.failed', { sequence: params.sequence, error: error instanceof Error ? error.message.slice(0, 120) : 'unknown' })
     return []
   } finally {
     params.onStage?.('deaths', Date.now() - startedAt)

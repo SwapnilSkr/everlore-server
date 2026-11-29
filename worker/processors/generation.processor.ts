@@ -1810,6 +1810,13 @@ ${
     // prose lays them down — the story does not get a veto over the player's
     // own pen.
     playerNarration: parsedPlayerInput.narrationFacts,
+    // The whole line, and the two turns before: a "he" named last turn, a lie
+    // or a faked death set up last turn, a funeral the check missed.
+    playerTurn: storedPlayerInput,
+    earlierTurns: recentEvents.slice(-2).map((event: any) => ({
+      player: playerTextOf(event, event.userMessage),
+      prose: String(witnessOf(event).ai_response || ''),
+    })),
     // Everyone this save knows, living and dead — NOT the narrator's ranked
     // pool, which is empty on opening turns and never contains the dead.
     candidates: packet.lifecycleRoster || [],

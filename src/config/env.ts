@@ -117,10 +117,11 @@ const optionalEnvVars = {
   /** How long the primary host alone may run before an identical request goes
    *  out to the other host. The first valid answer settles the slot. */
   NSFW_SAME_TURN_ROUTER_HEDGE_MS: '350',
-  // A deaths call still unanswered after this many ms gets one identical backup
-  // request; the first good answer wins. Prod p99 was 3.0 s (30 days to
-  // 2026-11-28), a stuck answer 10.7 s on the test stack. 0 turns it off.
-  DEATHS_HEDGE_MS: '2500',
+  // A deaths call still unanswered after this many ms gets one backup request
+  // to the backup decision model; the first good answer wins. The decision
+  // models answered in p90 ~0.7 s on the 2026-11-29 test (gpt-4o-mini's prod
+  // p99 had been 3.0 s, a stuck answer 10.7 s). 0 turns it off.
+  DEATHS_HEDGE_MS: '1500',
   /** Cache of same-turn router answers, keyed by save and exact text, so a tap
    *  on a prepared button or a drafted line routes without a model call. */
   NSFW_INTENT_CACHE: 'on',

@@ -55,7 +55,7 @@ export interface ContextPacket {
    *  that pool is empty on a world's opening turns, which meant nobody could
    *  die then, and it excludes the dead, which meant nobody could ever come
    *  back. */
-  lifecycleRoster: Array<{ canonical_name: string; aliases: string[] }>
+  lifecycleRoster: Array<{ canonical_name: string; aliases: string[]; role?: string }>
   /** Entity ids the player named this turn (drives neighborhood retrieval). */
   mentionedEntityIds: string[]
   loreTexts: string[]
@@ -292,7 +292,7 @@ export async function buildContextPacket(params: {
     .characters()
     .find(
       { instance_id: iid, is_protagonist: { $ne: true } },
-      { projection: { canonical_name: 1, aliases: 1, life_state: 1 } },
+      { projection: { canonical_name: 1, aliases: 1, role: 1, life_state: 1 } },
     )
     .limit(80)
     .toArray()
