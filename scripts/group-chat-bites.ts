@@ -1817,8 +1817,10 @@ const speakerBodyCheck = "first explicit: the speaker's own body sits beside the
 const speakerPlayerCheck = 'first explicit: the speaker body leaves the player sentence in place'
 const speakerNormalCheck = 'first explicit: the speaker body never reaches a non-adult turn'
 const speakerBodyMutations: Mutation[] = [
-  { name: 'speaker body: woman sentence lost', check: speakerBodyCheck, edits: [[worker, "? ` ${selected[0].name} is a woman.`", "? ''"]] },
-  { name: 'speaker body: man sentence lost', check: speakerBodyCheck, edits: [[worker, "? ` ${selected[0].name} is a man.` : ''", "? '' : ''"]] },
+  { name: 'speaker body: woman takes the wrong body', check: speakerBodyCheck, edits: [[worker, "(asking how hard she is, say), ${selected[0].name} doesn't take that body on", "(asking how hard she is, say), ${selected[0].name} plays along"]] },
+  { name: 'speaker body: man takes the wrong body', check: speakerBodyCheck, edits: [[worker, "(asking how wet he is, say), ${selected[0].name} doesn't take that body on", "(asking how wet he is, say), ${selected[0].name} plays along"]] },
+  { name: 'speaker body: woman sentence lost', check: speakerBodyCheck, edits: [[worker, "? ` ${selected[0].name} is a woman. If", "? ` ${selected[0].name} is a woman, though if"]] },
+  { name: 'speaker body: man sentence lost', check: speakerBodyCheck, edits: [[worker, "? ` ${selected[0].name} is a man. If", "? ` ${selected[0].name} is a man, though if"]] },
   { name: 'speaker body: unauthored speaker gets one', check: speakerBodyCheck, edits: [[worker, "selected[0].group.gender === 'female'", "selected[0].group.gender !== 'male'"]] },
   { name: 'speaker body: comes before the player sentence', check: speakerPlayerCheck, edits: [[worker, 'const adultBody = bodyLine + speakerBody', 'const adultBody = speakerBody + bodyLine']] },
   { name: 'speaker body: reaches a non-adult turn', check: speakerNormalCheck, edits: [[worker, "const speakerBody = !stillAdult ? '' :", "const speakerBody = false ? '' :"]] },

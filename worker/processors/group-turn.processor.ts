@@ -256,9 +256,11 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
             ? ` ${config.player} is a woman, and ${selected[0].name} knows it.`
             : knownGender === 'non_binary' ? ` ${config.player} is non-binary, and ${selected[0].name} doesn't assume what ${config.player}'s body is.`
               : knownGender === undefined ? ` ${selected[0].name} talks only about ${config.player}'s mouth and hands and about ${selected[0].name}'s own body.` : ''
+          // Paid sample 2026-11-29: asked "how hard are you", a woman member answered "hard enough" on 4 of 6
+          // with only "is a woman"; 1 of 6 with this. Naming the trap louder made them announce their bodies.
           const speakerBody = !stillAdult ? '' : selected[0].group.gender === 'female'
-            ? ` ${selected[0].name} is a woman.`
-            : selected[0].group.gender === 'male' ? ` ${selected[0].name} is a man.` : ''
+            ? ` ${selected[0].name} is a woman. If ${config.player} talks as if ${selected[0].name} had a man's body (asking how hard she is, say), ${selected[0].name} doesn't take that body on: she teases or turns it into how much she wants ${config.player}, in her own voice, without naming any state of her body or saying what she is.`
+            : selected[0].group.gender === 'male' ? ` ${selected[0].name} is a man. If ${config.player} talks as if ${selected[0].name} had a woman's body (asking how wet he is, say), ${selected[0].name} doesn't take that body on: he teases or turns it into how much he wants ${config.player}, in his own voice, without naming any state of his body or saying what he is.` : ''
           const adultBody = bodyLine + speakerBody
           // Heat, not explicitness (owner, 2026-11-29): the old rule demanded "the acts themselves,
           // in the first message". The examples stay, as the character's voice.

@@ -2373,8 +2373,8 @@ await check('first explicit: the body line never assumes an unknown body', async
 })
 await check("first explicit: the speaker's own body sits beside the turn", async () => {
   const message = `@${names[0]} I wanna fuck you`
-  const speakerWoman = ` ${names[0]} is a woman.`
-  const speakerMan = ` ${names[0]} is a man.`
+  const speakerWoman = ` ${names[0]} is a woman. If ${playerName} talks as if ${names[0]} had a man's body (asking how hard she is, say), ${names[0]} doesn't take that body on: she teases or turns it into how much she wants ${playerName}, in her own voice, without naming any state of her body or saying what she is.`
+  const speakerMan = ` ${names[0]} is a man. If ${playerName} talks as if ${names[0]} had a woman's body (asking how wet he is, say), ${names[0]} doesn't take that body on: he teases or turns it into how much he wants ${playerName}, in his own voice, without naming any state of his body or saying what he is.`
   const dynamicFor = async (gender?: 'male' | 'female' | 'non_binary') => {
     const source = groupTemplate()
     if (gender) source.seed_cast![0].group!.gender = gender
@@ -2400,8 +2400,8 @@ await check("first explicit: the speaker's own body sits beside the turn", async
 await check('first explicit: the speaker body leaves the player sentence in place', async () => {
   const message = `@${names[0]} I wanna fuck you`
   const playerWoman = ` ${playerName} is a woman, and ${names[0]} knows it.`
-  const speakerWoman = ` ${names[0]} is a woman.`
-  const speakerMan = ` ${names[0]} is a man.`
+  const speakerWoman = ` ${names[0]} is a woman. If ${playerName} talks as if ${names[0]} had a man's body (asking how hard she is, say), ${names[0]} doesn't take that body on: she teases or turns it into how much she wants ${playerName}, in her own voice, without naming any state of her body or saying what she is.`
+  const speakerMan = ` ${names[0]} is a man. If ${playerName} talks as if ${names[0]} had a woman's body (asking how wet he is, say), ${names[0]} doesn't take that body on: he teases or turns it into how much he wants ${playerName}, in his own voice, without naming any state of his body or saying what he is.`
   const dynamicFor = async (playerGender: string | undefined, speakerGender: 'male' | 'female') => {
     const source = groupTemplate()
     source.seed_cast![0].group!.gender = speakerGender
@@ -2425,8 +2425,8 @@ await check('first explicit: the speaker body leaves the player sentence in plac
   assert(unsetPlayer.includes(`talks only about ${playerName}'s mouth and hands`))
 })
 await check('first explicit: the speaker body never reaches a non-adult turn', async () => {
-  const speakerWoman = (name: string) => ` ${name} is a woman.`
-  const speakerMan = (name: string) => ` ${name} is a man.`
+  const speakerWoman = (name: string) => ` ${name} is a woman. If ${playerName} talks as if ${name} had a man's body (asking how hard she is, say), ${name} doesn't take that body on: she teases or turns it into how much she wants ${playerName}, in her own voice, without naming any state of her body or saying what she is.`
+  const speakerMan = (name: string) => ` ${name} is a man. If ${playerName} talks as if ${name} had a woman's body (asking how wet he is, say), ${name} doesn't take that body on: he teases or turns it into how much he wants ${playerName}, in his own voice, without naming any state of his body or saying what he is.`
   const source = groupTemplate()
   source.seed_cast![0].group!.gender = 'female'
   source.seed_cast![1].group!.gender = 'male'
