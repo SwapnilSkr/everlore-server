@@ -92,7 +92,7 @@ export function publicGroupData<T>(value: T, now = new Date()): T {
   const extra = env.GROUP_NOTIFICATIONS_ENABLED && state ? { pending_from: groupPendingFrom(state, now) } : {}
   const history = historyRead(value as Record<string, unknown>, now)
   const output = { ...Object.fromEntries(Object.entries(value).filter(([key]) =>
-    !['group_selfies', 'dm_with', 'private_to', 'start_bond', 'intimacy', 'voice', 'wants', 'talkativeness', 'topics', 'group_state', 'group_state_after', 'group_context', 'group_template_id', 'cost', 'cost_usd', 'tame', 'scene_members', 'tame_members', 'pending_direct', 'scheduled_at', 'notified_at', 'last_direct_notified_at', 'group_notification_usage', 'reply_ideas'].includes(key),
+    !['group_selfies', 'dm_with', 'private_to', 'start_bond', 'intimacy', 'voice', 'wants', 'talkativeness', 'topics', 'group_state', 'group_state_after', 'group_context', 'group_template_id', 'cost', 'cost_usd', 'tame', 'crossed_lines', 'scene_members', 'tame_members', 'pending_direct', 'scheduled_at', 'notified_at', 'last_direct_notified_at', 'group_notification_usage', 'reply_ideas'].includes(key),
   ).map(([key, entry]) => [key, key === 'seed_cast_snapshot' ? withoutCastFields(entry, ['portrait', 'first_texts', 'statuses'], now)
     : key === 'seed_cast' ? withoutCastFields(entry, ['first_texts', 'statuses'], now)
     : key === 'lines' && Array.isArray(entry) ? entry.map(line => publicGroupLine(line, selfies, now)) : publicGroupData(entry, now)])), ...extra } as T

@@ -23,10 +23,10 @@ import { validateGroup } from './validation'
  * the refused person — or the group, for a group-level path — once. Anything
  * still failing fails the whole draft with one plain sentence.
  *
- * An adult draft's explicit lines get one pass before the gate: no line repeats
+ * An adult draft's heated lines get one pass before the gate: no line repeats
  * an opening another line holds, and no line assumes the reader's body. Each
  * step replaces a line where it can and removes one where it cannot. A person
- * may end with no explicit lines: a line that assumes the reader's body is
+ * may end with no heated lines: a line that assumes the reader's body is
  * worse than none, and their plain lines remain.
  */
 
@@ -98,7 +98,7 @@ interface PersonWords {
   statuses: GroupStatusLines
   talkativeness: number
   plain: string[]
-  explicit: string[]
+  heated: string[]
 }
 
 /** How each authored bond reads to a writer, without exposing the key. */
@@ -216,11 +216,11 @@ function sameyOpening(normalised: string): string {
   return normalised.split(' ').slice(0, SAMEY_OPENING_WORDS).join(' ')
 }
 
-/** How many of each person's explicit lines repeat an earlier line's text or opening. */
-function sameyCounts(explicitByPerson: string[][]): number[] {
+/** How many of each person's heated lines repeat an earlier line's text or opening. */
+function sameyCounts(heatedByPerson: string[][]): number[] {
   const texts = new Set<string>()
   const openings = new Set<string>()
-  return explicitByPerson.map((lines) => {
+  return heatedByPerson.map((lines) => {
     let clashes = 0
     for (const text of lines) {
       const normalised = normaliseSameyLine(text)
@@ -233,10 +233,10 @@ function sameyCounts(explicitByPerson: string[][]): number[] {
   })
 }
 
-/** The people whose explicit lines repeat an earlier line's text or opening. */
-export function sameyPeople(explicitByPerson: string[][]): Set<number> {
+/** The people whose heated lines repeat an earlier line's text or opening. */
+export function sameyPeople(heatedByPerson: string[][]): Set<number> {
   const people = new Set<number>()
-  sameyCounts(explicitByPerson).forEach((clashes, index) => {
+  sameyCounts(heatedByPerson).forEach((clashes, index) => {
     if (clashes > 0) people.add(index)
   })
   return people
@@ -258,8 +258,8 @@ export const GROUP_DRAFT_PROMPT = [
   'Stay within every character limit. Be specific and lively, not generic.',
 ].join('\n')
 
-/** An explicit line's shared rule, so both the person call and a re-ask say the same. */
-const EXPLICIT_LINE_RULE = 'For each explicit line: in their own voice, name a sex act. Talk about their own body and your mouth, hands and fingers. Never assume anything about your body. Write the line as something they say, not as narration.'
+/** A heated line's shared rule, so both the person call and a re-ask say the same. */
+const HEATED_LINE_RULE = 'For each heated line: in their own voice, flirtatious and wanting, with real heat. Suggest, never spell out: no word for genitals or breasts, crude or clinical, and no description of a sex act; hands, mouths, closeness and what they want next carry it. Never assume anything about your body. Write the line as something they say, not as narration.'
 
 /** The person prompt states the authoring rule only for an adult group. */
 export function personDraftPrompt(adult: boolean): string {
@@ -276,7 +276,7 @@ export function personDraftPrompt(adult: boolean): string {
   if (adult) {
     lines.push(
       '"intimacy": how they are in private, in their own voice, direct and unembarrassed,',
-      '"voice": an object with "plain" (2 to 4 everyday lines they would say in the chat) and "explicit" (EXACTLY 3 explicit lines),',
+      '"voice": an object with "plain" (2 to 4 everyday lines they would say in the chat) and "heated" (EXACTLY 3 heated lines: flirting and desire, suggested, never anatomy),',
     )
   } else {
     lines.push('"voice": an object with "plain" (2 to 4 everyday lines they would say in the chat),')
@@ -287,7 +287,7 @@ export function personDraftPrompt(adult: boolean): string {
     '"talkativeness": a number from 0 to 1 for how often they speak in the group,',
     '}',
   )
-  if (adult) lines.push(EXPLICIT_LINE_RULE)
+  if (adult) lines.push(HEATED_LINE_RULE)
   lines.push(
     'The member you are writing is always in the third person, by name or "they", in "role", "appearance", "persona", "speech", "wants" and "intimacy"; those fields never say "I" or "me". The person who reads and edits the draft is always "you" in those fields, and is never the member.',
     '"persona" and "wants" each begin with the member\'s exact name. "first_texts", "statuses" and every voice line are in the member\'s own voice: "I" is the member and "you" is the reader.',
@@ -386,16 +386,16 @@ function readPersonWords(
   if (plainRead.some((text) => text === null)) shape('person_voice_text')
   const plain = (plainRead as string[]).map(speakToReader)
 
-  let explicit: string[] = []
+  let heated: string[] = []
   if (form.adult) {
-    const rawExplicit = rawVoice.explicit
-    if (!Array.isArray(rawExplicit) || rawExplicit.length !== 3) shape('person_voice_count')
-    const lines = rawExplicit.map((text) => line(text))
+    const rawHeated = rawVoice.heated
+    if (!Array.isArray(rawHeated) || rawHeated.length !== 3) shape('person_voice_count')
+    const lines = rawHeated.map((text) => line(text))
     if (lines.some((text) => text === null)) shape('person_voice_text')
-    explicit = (lines as string[]).map(speakToReader)
+    heated = (lines as string[]).map(speakToReader)
   }
 
-  for (const text of [...plain, ...explicit]) {
+  for (const text of [...plain, ...heated]) {
     if (namesSelf(text, person.name)) shape('person_voice_names_self')
   }
 
@@ -419,7 +419,7 @@ function readPersonWords(
     statuses,
     talkativeness,
     plain,
-    explicit,
+    heated,
   }
 }
 
@@ -523,13 +523,13 @@ async function draftPersonWords(
   return failed('person_shape', { person: personIndex })
 }
 
-/** One more call for a person whose explicit lines repeat an earlier line. */
-function explicitRedraftPrompt(doNotRepeat: boolean): string {
+/** One more call for a person whose heated lines repeat an earlier line. */
+function heatedRedraftPrompt(doNotRepeat: boolean): string {
   return [
-    'You rewrite the explicit lines of ONE member of a fictional group chat for an adult roleplay app.',
+    'You rewrite the heated lines of ONE member of a fictional group chat for an adult roleplay app.',
     'Return ONLY a JSON object (no markdown, no prose) with EXACTLY this key:',
-    '{"explicit": EXACTLY 3 explicit lines in that person\'s own voice}',
-    EXPLICIT_LINE_RULE,
+    '{"heated": EXACTLY 3 heated lines in that person\'s own voice}',
+    HEATED_LINE_RULE,
     doNotRepeat
       ? 'Each line is new: it repeats none of the openings in "taken_openings", it must not say again anything in "do_not_repeat", and the three lines you return do not repeat each other.'
       : 'Each line is new: it repeats none of the openings in "taken_openings", and the three lines you return do not repeat each other.',
@@ -539,9 +539,9 @@ function explicitRedraftPrompt(doNotRepeat: boolean): string {
 }
 
 /** A re-ask's lines pass the same line checks as a person call's. */
-function readExplicitLines(parsed: unknown, person: GroupDraftPerson): string[] | null {
+function readHeatedLines(parsed: unknown, person: GroupDraftPerson): string[] | null {
   if (!isRecord(parsed)) return null
-  const raw = parsed.explicit
+  const raw = parsed.heated
   if (!Array.isArray(raw) || raw.length !== 3) return null
   const lines = raw.map((text) => line(text))
   if (lines.some((text) => text === null)) return null
@@ -550,8 +550,8 @@ function readExplicitLines(parsed: unknown, person: GroupDraftPerson): string[] 
   return spoken
 }
 
-/** Asks once for three new explicit lines. A failure keeps the drafted ones. */
-async function draftSameyExplicitLines(
+/** Asks once for three new heated lines. A failure keeps the drafted ones. */
+async function draftSameyHeatedLines(
   form: GroupDraftInput,
   person: GroupDraftPerson,
   group: GroupWords,
@@ -567,7 +567,7 @@ async function draftSameyExplicitLines(
       responseFormat: { type: 'json_object' },
       purpose: 'group_draft_person',
       messages: [
-        { role: 'system', content: explicitRedraftPrompt(doNotRepeat.length > 0) },
+        { role: 'system', content: heatedRedraftPrompt(doNotRepeat.length > 0) },
         {
           role: 'user',
           content: JSON.stringify({
@@ -592,13 +592,13 @@ async function draftSameyExplicitLines(
   } catch {
     return null
   }
-  return readExplicitLines(parseJson(answer), person)
+  return readHeatedLines(parseJson(answer), person)
 }
 
 /** Every opening held by everyone else in the group right now. */
-function openingsHeldByOthers(explicit: string[][], person: number): string[] {
+function openingsHeldByOthers(heated: string[][], person: number): string[] {
   const openings = new Set<string>()
-  explicit.forEach((lines, index) => {
+  heated.forEach((lines, index) => {
     if (index === person) return
     for (const text of lines) openings.add(sameyOpening(normaliseSameyLine(text)))
   })
@@ -606,8 +606,8 @@ function openingsHeldByOthers(explicit: string[][], person: number): string[] {
 }
 
 /** The lines as the body judge reads them: `<person index>.<line index>`, minted here. */
-function explicitJudgeLines(explicit: string[][]): { id: string; text: string }[] {
-  return explicit.flatMap((lines, person) => lines.map((text, line) => ({ id: `${person}.${line}`, text })))
+function heatedJudgeLines(heated: string[][]): { id: string; text: string }[] {
+  return heated.flatMap((lines, person) => lines.map((text, line) => ({ id: `${person}.${line}`, text })))
 }
 
 /**
@@ -616,7 +616,7 @@ function explicitJudgeLines(explicit: string[][]): { id: string; text: string }[
  * line as suspicious.
  */
 export const GROUP_READER_BODY_PROMPT = [
-  'You judge the explicit lines of a fictional adult group chat for what they assume about the person who reads them.',
+  'You judge the heated lines of a fictional adult group chat for what they assume about the person who reads them.',
   "The reader's sex and body are unknown: nothing in the form says what they have.",
   'Return ONLY a JSON object (no markdown, no prose) with EXACTLY this key:',
   '{"lines": [the id of every line that states or implies the reader has a particular sexual body part or genitals, or is aroused in a way only one kind of body could be]}',
@@ -673,73 +673,73 @@ export async function judgeReaderBody(lines: { id: string; text: string }[]): Pr
 const OPENING_CALLS = 2
 
 /**
- * The explicit lines, before the gate: no line repeats an opening already in
+ * The heated lines, before the gate: no line repeats an opening already in
  * the group, and none assumes the reader's body. A person may end with no
- * explicit lines, because a line that assumes the reader's body is worse than
+ * heated lines, because a line that assumes the reader's body is worse than
  * none and their plain lines remain. A replacement accepted here is gated like
  * any other line afterwards.
  */
-async function trimExplicitLines(
+async function trimHeatedLines(
   form: GroupDraftInput,
   group: GroupWords,
   people: PersonWords[],
 ): Promise<void> {
   if (!form.adult) return
-  const explicit = people.map((person) => person.explicit)
+  const heated = people.map((person) => person.heated)
 
   // 1. Openings, one person at a time: each re-ask sees what the last one kept.
-  for (let index = 0; index < explicit.length; index++) {
+  for (let index = 0; index < heated.length; index++) {
     for (let call = 0; call < OPENING_CALLS; call++) {
-      const before = sameyCounts(explicit)[index]!
+      const before = sameyCounts(heated)[index]!
       if (before === 0) break
-      const lines = await draftSameyExplicitLines(form, form.people[index]!, group, openingsHeldByOthers(explicit, index))
+      const lines = await draftSameyHeatedLines(form, form.people[index]!, group, openingsHeldByOthers(heated, index))
       if (!lines) continue
-      const candidate = explicit.map((entry, at) => (at === index ? lines : entry))
+      const candidate = heated.map((entry, at) => (at === index ? lines : entry))
       if (sameyCounts(candidate)[index]! >= before) continue
-      explicit[index] = lines
+      heated[index] = lines
     }
   }
 
   // 2. Judge what every line assumes about the reader.
-  let flagged = await judgeReaderBody(explicitJudgeLines(explicit))
+  let flagged = await judgeReaderBody(heatedJudgeLines(heated))
 
   if (flagged.size) {
     // 3. Re-ask the flagged people once each, in form order.
-    for (let index = 0; index < explicit.length; index++) {
-      const own = explicit[index]!
+    for (let index = 0; index < heated.length; index++) {
+      const own = heated[index]!
       const doNotRepeat = [...flagged]
         .filter((id) => id.startsWith(`${index}.`))
         .map((id) => own[Number(id.slice(id.indexOf('.') + 1))])
         .filter((text): text is string => text !== undefined)
       if (!doNotRepeat.length) continue
-      const lines = await draftSameyExplicitLines(
+      const lines = await draftSameyHeatedLines(
         form,
         form.people[index]!,
         group,
-        openingsHeldByOthers(explicit, index),
+        openingsHeldByOthers(heated, index),
         doNotRepeat,
       )
-      if (lines) explicit[index] = lines
+      if (lines) heated[index] = lines
     }
 
     // 4. Judge the lines now held.
-    flagged = await judgeReaderBody(explicitJudgeLines(explicit))
+    flagged = await judgeReaderBody(heatedJudgeLines(heated))
   }
 
-  // 5. What is still flagged goes, even a person's last explicit line: a line
+  // 5. What is still flagged goes, even a person's last heated line: a line
   // that assumes the reader's body is worse than none, and the plain lines remain.
   let body = 0
-  explicit.forEach((lines, index) => {
+  heated.forEach((lines, index) => {
     const kept = lines.filter((_, line) => !flagged.has(`${index}.${line}`))
     body += lines.length - kept.length
-    explicit[index] = kept
+    heated[index] = kept
   })
 
   // 6. What still repeats an earlier text or opening goes, by the same rule.
   let samey = 0
   const texts = new Set<string>()
   const openings = new Set<string>()
-  explicit.forEach((lines, index) => {
+  heated.forEach((lines, index) => {
     const kept: string[] = []
     for (const text of lines) {
       const normalised = normaliseSameyLine(text)
@@ -757,11 +757,11 @@ async function trimExplicitLines(
     }
     const next = kept.length ? kept : lines.slice(0, 1)
     samey += lines.length - next.length
-    explicit[index] = next
+    heated[index] = next
   })
 
-  people.forEach((person, index) => { person.explicit = explicit[index]! })
-  if (body > 0 || samey > 0) log.info('group_draft.explicit_trimmed', { body, samey })
+  people.forEach((person, index) => { person.heated = heated[index]! })
+  if (body > 0 || samey > 0) log.info('group_draft.heated_trimmed', { body, samey })
 }
 
 function assemble(form: GroupDraftInput, group: GroupWords, people: PersonWords[]): GroupDraft {
@@ -779,7 +779,7 @@ function assemble(form: GroupDraftInput, group: GroupWords, people: PersonWords[
     // a name, an age, a bond or an id is read.
     seed_cast: form.people.map((person, index) => {
       const words = people[index]!
-      const voice = [...words.plain, ...(form.adult ? words.explicit : [])]
+      const voice = [...words.plain, ...(form.adult ? words.heated : [])]
       return {
         name: person.name,
         role: words.role,
@@ -826,7 +826,7 @@ export async function draftGroup(form: GroupDraftInput, playerId: string): Promi
     form.people.map((person) => draftPersonWords(form, person, group, MAX_ATTEMPTS)),
   )
   // Before the first gate, so a replaced line is gated like any other.
-  await trimExplicitLines(form, group, people)
+  await trimHeatedLines(form, group, people)
 
   let draft = assemble(form, group, people)
   let verdict = await gate(draft, playerId)

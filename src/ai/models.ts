@@ -20,6 +20,7 @@ import { env } from '../config/env'
  *  metadata             gpt-4o-mini                  no         OpenRouter MODEL_METADATA
  *  choices              deepseek/deepseek-v4.1-flash-1017 no     OpenRouter MODEL_CHOICES
  *  deathsDecision       openai/gpt-6-luna-decisions  —          OpenRouter MODEL_DEATHS_DECISION (decisions endpoint; backup typesafe/jev-1.14, MODEL_DEATHS_DECISION_BACKUP)
+ *  heatCheck            openai/gpt-6-luna-decisions  —          OpenRouter MODEL_HEAT_CHECK (decisions endpoint; after-reply group crossing check)
  *  memoryCuration       gpt-4o-mini                  no         OpenRouter MODEL_MEMORY_CURATION
  *  sceneSummary         gpt-4o-mini                  no         OpenRouter MODEL_SCENE_SUMMARY
  *  codexExtraction      gpt-4o-mini                  no         OpenRouter MODEL_CODEX_EXTRACTION
@@ -48,9 +49,12 @@ export const AI_MODELS = {
   /** Mature-narration alternatives; intentionally separate from the SFW list. */
   narrationNsfwFallbacks: env.NARRATION_NSFW_FALLBACK_MODELS,
 
-  /** Adult group messages have their own writer chain. */
-  groupNsfw: process.env.GROUP_NSFW_MODEL || 'sao10k/l3.1-euryale-70b',
-  groupNsfwFallbacks: (process.env.GROUP_NSFW_FALLBACK_MODELS ?? 'cognitivecomputations/dolphin-mistral-24b-venice-edition,thedrummer/skyfall-36b-v2')
+  /** Adult group messages have their own writer chain. Heat, not explicitness (owner,
+   *  2026-11-29, after Play rejected 1.0.15): chosen blind over 342 hostile replies, DeepSeek
+   *  named no anatomy and kept every body straight; Euryale copied its examples and played
+   *  along with cold probes. New variable names, so an old Euryale override can't survive. */
+  groupNsfw: process.env.GROUP_ADULT_MODEL || 'deepseek/deepseek-v4.1-flash-1017',
+  groupNsfwFallbacks: (process.env.GROUP_ADULT_FALLBACK_MODELS ?? 'google/gemini-3.1-flash-lite')
     .split(',').map(model => model.trim()).filter(Boolean),
 
   /** Derives stat/flag mutations, scene tag, and tone from finished prose (NSFW path). */
@@ -66,6 +70,8 @@ export const AI_MODELS = {
   deathsDecision: process.env.MODEL_DEATHS_DECISION || 'openai/gpt-6-luna-decisions',
   /** The backup when the first answer is slow or fails: fastest, and 0 false. */
   deathsDecisionBackup: process.env.MODEL_DEATHS_DECISION_BACKUP || 'typesafe/jev-1.14',
+  /** After-reply check on adult group lines: does a line name anatomy or describe the act? */
+  heatCheck: process.env.MODEL_HEAT_CHECK || 'openai/gpt-6-luna-decisions',
 
   /** Extracts long-term memories from a completed turn. */
   memoryCuration: process.env.MODEL_MEMORY_CURATION || 'gpt-4o-mini',

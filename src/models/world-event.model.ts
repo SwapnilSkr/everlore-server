@@ -153,11 +153,14 @@ export interface EventDataDoc {
   /** Internal line-keyed state; public projection attaches only the contracted fields. */
   group_selfies?: Record<string, import('../services/group-chat/types').GroupSelfie>
   lines?: import('../services/group-chat/types').GroupLine[]
-  /** Group adult turn: the after-reply check found the reply wasn't explicit. Never sent to the player. */
+  /** Old rows only (before 2026-11-29): the retired check found an adult reply wasn't explicit. Never sent to the player. */
   tame?: boolean
+  /** Group adult turn: how many lines the after-reply check removed for naming anatomy. Never sent to the player. */
+  crossed_lines?: number
   /** Up to three things the player could say next, in their own voice. Only the newest event of a thread sends them. */
   reply_ideas?: string[]
   scene_members?: string[]
+  /** Old rows only, as `tame`. */
   tame_members?: string[]
   player_action?: true
   group_state_after?: import('../services/group-chat/types').GroupState

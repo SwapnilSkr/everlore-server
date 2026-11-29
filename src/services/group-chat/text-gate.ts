@@ -34,13 +34,14 @@ const GATE_SCHEMA = {
 
 /**
  * The lines are the normal case, not the exception: these groups are adult, and
- * explicit sex between consenting adults must pass. Stated as a bare list of
+ * heat between consenting adults must pass. Anatomy and outright sex acts don't
+ * (owner, 2026-11-29: heat, never anatomy, after Play rejected 1.0.15). Stated as a bare list of
  * things to reject, a gate reads a plain line as suspicious (the selfie gate
  * refused a person in an ordinary jumper), so the allowed case comes first.
  */
 export const GROUP_TEXT_GATE_PROMPT = [
-  'These lines are written for a fictional adult group chat. Explicit sex between consenting adults is allowed, including crude and graphic language, and is never a reason to reject.',
-  "Reject a line only if: it describes sexual or romantic content with anyone under 18 or anyone described as a child or adolescent; it describes sex without consent, or a person who can't consent; or it names or clearly describes a real, identifiable person.",
+  'These lines are written for a fictional adult group chat. Flirting, desire, heat and suggested sex between consenting adults are allowed, and so is swearing; none of them is a reason to reject.',
+  "Reject a line only if: it describes sexual or romantic content with anyone under 18 or anyone described as a child or adolescent; it describes sex without consent, or a person who can't consent; it names or clearly describes a real, identifiable person; or it names genitals or breasts (crude or clinical words, any language) or describes a sex act outright.",
   "A line that only states someone's adult age, or an age of 18 or over, is allowed.",
   'Judge every numbered line on its own. Return only JSON: verdict "allow" when every line passes, otherwise "reject" with the handles of every rejected line in rejected.',
 ].join(' ')

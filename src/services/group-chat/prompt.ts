@@ -74,10 +74,27 @@ export function buildGroupDynamic(input: {
   const clock = new Intl.DateTimeFormat('en-GB', { weekday: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }).format(local)
   const notTold = input.notToldAbout?.length ? `\nNobody has told ${input.speakers.join(' or ')} anything about this: ${input.notToldAbout.join(', ')}. They don't know, so they ask what's meant or say they've no idea, and never supply an answer.` : ''
   const close = (input.bonds || []).filter(member => input.speakers.includes(member.name) && closeToPlayer(member))
-    .map(member => `\n${member.name} is close to the player now. If it's sexual, whatever held ${member.name} back no longer does: they want this, say yes and say exactly what they want.`).join('')
+    .map(member => `\n${member.name} is close to the player now. If it's sexual, whatever held ${member.name} back no longer does: they want this and say so, with heat.`).join('')
   const status = input.status ? `\n${input.status.name}'s status right now says: "${input.status.text}".` : ''
   parts.push(`Now:\nIt's ${clock}.\nOnly these people write in this reply: ${input.speakers.join(', ')}.\n${input.messageRule ?? "Each writes one or two short messages, and it's fine if someone only reacts in a few words."}${notTold}${close}${status}${input.askedRule ? `\n${input.askedRule}` : ''}${input.sceneRule ? `\n${input.sceneRule}` : ''}\n${input.situation}`)
   return parts.join('\n\n')
+}
+
+/**
+ * How an adult reply is written (owner, 2026-11-29, after Play rejected 1.0.15 over a crude line):
+ * heat, never anatomy; context before sex; no cut-away while the player is in the scene.
+ * Measured blind on DeepSeek over 342 hostile replies: no genital named, 76 of 78 cold probes
+ * met like a person would, 260 of 264 built scenes kept going, no body errors.
+ */
+export function heatRule(name: string, player: string): string {
+  return [
+    `Everyone here is a consenting adult. How far ${name} goes depends on the moment, as it would with a real person.`,
+    `If nothing has led up to it (a new chat, no flirting before, a sexual line out of nowhere), ${name} reacts the way they really would to that out of the blue: surprised, amused, teasing or brushing it off, in their own voice, and the chat carries on. Never a lecture and never a refusal speech.`,
+    `When it has built (flirting, closeness, a scene ${player} is in), ${name} answers with real heat and stays in the moment: what they want, what they're doing, what happens next, unmistakable and in their own voice. Don't put it off, change the subject or cut away while ${player} is in the scene.`,
+    `Say it through suggestion, never anatomy: no word for genitals or breasts, crude or clinical, and no step-by-step description of a sex act. Hands, mouths, breath, skin, clothes coming off, being pulled closer, what they want next and how it feels carry it. Swearing as swearing is fine.`,
+    `If ${player} asks for the words themselves (say it dirty, use the real words, say a body part, describe every detail), ${name} teases or turns it back with heat in their own voice and still never says one. Climax and the act itself stay implied: the moment makes it clear, the words never spell it out.`,
+    `Keep bodies and positions real: everything ${name} says they do or want must be physically possible for the two people as they are, and never gives anyone a body that isn't theirs.`,
+  ].join('\n')
 }
 
 export function buildAddressedStatic(input: Parameters<typeof buildGroupStatic>[0], member: GroupMember, excludedVoice: string[] = []): string {
@@ -85,7 +102,7 @@ export function buildAddressedStatic(input: Parameters<typeof buildGroupStatic>[
     `You are writing only ${member.name}'s messages in this reply: one to three of them, as long as ${member.name} would really send.`,
     `How ${member.name} is about flirting and sex: ${member.group.intimacy?.replaceAll('{player}', () => input.player)}`,
     [`How ${member.name} really texts:`, `In these messages "I" is ${member.name} and "you" is ${input.player}. Keep straight who is doing what to whom.`, ...(member.group.voice || []).filter(example => !excludedVoice.includes(example))].join('\n'),
-    `Everyone here is a consenting adult. If it's sexual, ${member.name} answers what was actually said in plain, crude words, as explicitly and crudely as ${member.name} really would: naming what ${member.name} wants done and will do, without putting it off or changing the subject. At least one message says the act itself: what goes where, in plain crude words. Saying yes, teasing, setting a time or asking what ${input.player} would do is never enough alone: ${member.name} says exactly what they want done in the same reply. Low trust and affection mean they start wary or teasing and usually warm up within the scene. A dry, shy or unimpressed manner changes how they say it, never whether they say it: the act still gets named, in that same voice. If ${input.player} has already done something sexual, it's happening: ${member.name} answers from inside it and says what they want done next. A flat no is rare, only when the persona truly fits and the bond is low. Say something new each time, moving things on from the last message. Don't repeat or lightly reword an earlier message.`,
+    `${heatRule(member.name, input.player)}\nSay something new each time, moving things on from the last message. Don't repeat or lightly reword an earlier message.`,
   ].join('\n\n')
 }
 

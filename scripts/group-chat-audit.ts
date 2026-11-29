@@ -8,7 +8,7 @@ import { MongoClient, MongoServerError, ObjectId, type Db } from 'mongodb'
 import type { Job } from 'bullmq'
 import { rollSpeakers, advanceSilence, pickAddressed, rollBystanders, pickSceneMembers } from '../src/services/group-chat/roll'
 import { parseLines, filterLines, sceneVoiceLines, timeLines, emptyLineCounts, trimReply } from '../src/services/group-chat/lines'
-import { buildGroupStatic, buildGroupDynamic, buildAddressedStatic, sceneExamples } from '../src/services/group-chat/prompt'
+import { buildGroupStatic, buildGroupDynamic, buildAddressedStatic, sceneExamples, heatRule } from '../src/services/group-chat/prompt'
 import { GROUP_SCENE_MAX_WRITERS, GROUP_SCENE_DEADLINE_MS, GROUP_WRITER_TIMEOUT_MS, groupWriterHostFailed, writeGroupReply } from '../src/services/group-chat/reply'
 import { missedDetailAtoms, dropAdultWriterClaims, refileSpokenFacts, clearEverydayAdultMarks, uncoveredAdultEvents, adultRetryAtoms, adultLineAtoms } from '../src/services/group-chat/curation'
 import { validateGroup } from '../src/services/group-chat/validation'
@@ -265,7 +265,9 @@ await check('adult validation requires authored intimacy and 1–8 voice lines a
 })
 await check('addressed prompt is authored per person with player gender sentence and unchanged boundaries', async () => {
   const prompt = buildAddressedStatic({ ...template, members, player: playerName }, { ...members[2], group: { ...members[2].group, start_bond: 'enemy' } })
-  for (const text of ['one to three', members[2].group.intimacy!, ...members[2].group.voice!, `${playerName}'s gender isn't stated: use their name`, 'answers what was actually said', 'never whether they say it', "it's happening", 'A flat no is rare', 'Say something new']) assert(prompt.includes(text))
+  for (const text of ['one to three', members[2].group.intimacy!, ...members[2].group.voice!, `${playerName}'s gender isn't stated: use their name`, heatRule(members[2].name, playerName), 'Say something new']) assert(prompt.includes(text), text.slice(0, 60))
+  // The Play rejection (2026-11-29): nothing in the adult prompt asks for crude words or the act spelled out.
+  assert(!/crude words|explicitly|what goes where/i.test(prompt))
   for (const other of members.filter(member => member.id !== ids[2])) assert(!prompt.includes(other.group.wants) && !prompt.includes(other.group.intimacy!))
   const { NARRATIVE_BOUNDARIES } = await import('../src/utils/prompt-builder')
   assert(prompt.includes(NARRATIVE_BOUNDARIES.trim()))
@@ -602,7 +604,8 @@ mock.module('../src/config/env', () => ({ env: { ...auditEnv, get GROUP_NOTIFICA
 let reportMongoDb: Db | undefined
 mock.module('../src/config/mongo', () => ({ mongoColl: new Proxy({}, { get: (_target, key) => () => key === 'contentReports' && reportMongoDb ? reportMongoDb.collection('content_reports') : collection(String(key)) }) }))
 mock.module('../src/config/redis', () => ({ getRedisClient: () => redis, getQueueRedisClient: unavailable, getRedisSubscriber: unavailable }))
-let judgeVerdict: boolean | 'error' | 'malformed' = true, judgeCalls: string[] = [], judgeGate: Promise<void> | undefined
+// The after-reply crossing check (2026-11-29): each line's chance of crossing, or 'error' for no verdict.
+let crossingVerdict: number[] | 'error' = [], crossingCalls: string[][] = [], crossingGate: Promise<void> | undefined
 let selfieVerdict: unknown = { position: null }, selfieCheckError = false, selfieCheckGate: Promise<void> | undefined
 let selfieCheckRequests: Row[] = []
 let onSelfieCheck: (() => void) | undefined
@@ -612,17 +615,20 @@ const routerClient = { chat: { completions: { create: async (params: { messages:
     if (selfieCheckError) throw new Error('Fixture picture check unavailable')
     return { choices: [{ message: { content: JSON.stringify(selfieVerdict) } }] }
   }
-  if (params.messages[0].content.startsWith('You judge one reply')) {
-    judgeCalls.push(params.messages[1].content); await judgeGate
-    if (judgeVerdict === 'error') throw new Error('Fixture judge unavailable')
-    return { choices: [{ finish_reason: 'stop', message: { content: judgeVerdict === 'malformed' ? 'yes' : JSON.stringify({ explicit: judgeVerdict }) } }] }
-  }
   routerRequests++
   if (routerError) throw new Error('Fixture router unavailable')
   await new Promise(resolve => setTimeout(resolve, routerDelay))
   return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ sexual_intent: routerSexual }) } }] }
 } } } }
 mock.module('../src/config/openai', () => ({ getOpenRouter: () => ({ withOptions: () => routerClient }), getOpenAI: unavailable }))
+mock.module('../src/ai/decisions', () => ({ decisionRoutingFor: () => ({}), buildDecisionRequest: unavailable,
+  callDecision: async (params: { purpose: string; state: { messages: Record<string, string> } }) => {
+    if (params.purpose !== 'group_crossing_check') unavailable()
+    const lines = Object.values(params.state.messages); crossingCalls.push(lines); await crossingGate
+    if (crossingVerdict === 'error') throw new Error('Fixture crossing check unavailable')
+    const verdict = crossingVerdict
+    return Object.fromEntries(lines.map((_, index) => [`l${index}`, { choice: (verdict[index] ?? 0) >= 0.5 ? 'crosses' : 'fine', probabilities: { crosses: verdict[index] ?? 0, fine: 1 - (verdict[index] ?? 0) } }]))
+  } }))
 const backgroundScopes: Row[] = []
 mock.module('../src/services/llm-trace.service', () => ({ flushLLMTracesLater: (records: Row[]) => { flushedTraces.push(records) }, flushLLMTraces: async () => {}, traceStore: () => ({ calls: collection('llmCalls'), bodies: collection('llmBodies') }), runBackgroundLLMTrace: async (scope: Row, fn: () => Promise<unknown>) => { backgroundScopes.push(scope); return fn() } }))
 let ragSummaryHits: Array<{ id: string; tier: 'scene' | 'chapter' | 'arc'; text: string; startSequence: number; endSequence: number }> = []
@@ -758,18 +764,20 @@ async function turn(data: Partial<GroupTurnJob> = {}, rng?: () => number, now?: 
 }
 function forbidden(value: unknown) {
   if (!value || typeof value !== 'object') return
-  for (const [key, entry] of Object.entries(value)) { assert(!['dm_with', 'private_to', 'start_bond', 'intimacy', 'voice', 'wants', 'talkativeness', 'topics', 'group_state', 'group_state_after', 'group_context', 'cost', 'cost_usd', 'tame', 'scene_members', 'tame_members'].includes(key), `leaked ${key}`); forbidden(entry) }
+  for (const [key, entry] of Object.entries(value)) { assert(!['dm_with', 'private_to', 'start_bond', 'intimacy', 'voice', 'wants', 'talkativeness', 'topics', 'group_state', 'group_state_after', 'group_context', 'cost', 'cost_usd', 'tame', 'scene_members', 'tame_members', 'crossed_lines'].includes(key), `leaked ${key}`); forbidden(entry) }
 }
-await check('group adult model defaults overrides and Euryale temperature are isolated from story narration', async () => {
+await check('group adult model defaults to the heat writer, only the new variable names override it', async () => {
   const code = `import { mock } from 'bun:test'
 import { Elysia } from 'elysia'; mock.module('./src/config/env.ts', () => ({ env: {} })); const { AI_MODELS } = await import('./src/ai/models.ts'); console.log(JSON.stringify({ model: AI_MODELS.groupNsfw, fallbacks: AI_MODELS.groupNsfwFallbacks }));`
   for (const override of [false, true]) {
     const child = Bun.spawn(['bun', '--no-env-file', '-e', code], { cwd: new URL('..', import.meta.url).pathname,
-      env: { ...process.env, GROUP_NSFW_MODEL: override ? 'override-adult' : '', GROUP_NSFW_FALLBACK_MODELS: override ? ' first, second , ' : undefined }, stdout: 'pipe', stderr: 'pipe' })
+      env: { ...process.env, GROUP_ADULT_MODEL: override ? 'override-adult' : '', GROUP_ADULT_FALLBACK_MODELS: override ? ' first, second , ' : undefined,
+        // An override left over from the crude-writer era (2026-11-29) must not bring Euryale back.
+        GROUP_NSFW_MODEL: 'sao10k/l3.1-euryale-70b', GROUP_NSFW_FALLBACK_MODELS: 'thedrummer/skyfall-36b-v2' }, stdout: 'pipe', stderr: 'pipe' })
     const [out, errors, result] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     assert.equal(result, 0, errors)
     assert.deepEqual(JSON.parse(out), override ? { model: 'override-adult', fallbacks: ['first', 'second'] } : {
-      model: 'sao10k/l3.1-euryale-70b', fallbacks: ['cognitivecomputations/dolphin-mistral-24b-venice-edition', 'thedrummer/skyfall-36b-v2'],
+      model: 'deepseek/deepseek-v4.1-flash-1017', fallbacks: ['google/gemini-3.1-flash-lite'],
     })
   }
   // In its own process: this file's stand-in for the AI module also carries a temperature.
@@ -1383,7 +1391,7 @@ for (const interested of [true, false]) await check(`${interested ? 'interested'
       const system = content(call, 0)
       assert.equal(system.includes(`You are writing only ${names[0]}'s messages`), allowed)
       assert.equal(system.includes(`How ${names[0]} is about flirting and sex: ${members[0].group.intimacy}`), allowed)
-      assert.equal(system.includes('as explicitly and crudely as'), allowed)
+      assert.equal(system.includes('never anatomy'), allowed)
       if (!allowed) {
         assert.equal(system, get(rows('worldInstances')[0], 'group_context.static_prompt'))
         assert(members.every(member => !system.includes(member.group.intimacy!)))
@@ -2080,57 +2088,59 @@ await check('memory pins include subject and object for each call speaker with f
   const bounded = await groupWriterMemory({ instanceId: new ObjectId(instanceId), player: playerName, speakers: names, enabled: false, memories: [], openThreads: [] })
   assert(bounded.memories.join('\n').length <= GROUP_MEMORY_TEXT_BUDGET)
 })
-await check('explicit check runs after the reply without delaying it and only the adult writer loses tame lines', async () => {
+await check('crossing check runs after the reply without delaying it and removes only the lines that crossed', async () => {
   await start(); addEvents(3); put(rows('users')[0], 'preferences.nsfw_enabled', true); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; routerSexual = true
   put(rows('worldInstances')[0], `group_state.silent_for.${ids[3]}`, 10)
-  judgeVerdict = false; judgeCalls = []; backgroundWork = []
-  let release!: () => void; judgeGate = new Promise<void>(resolve => { release = resolve })
-  modelReplies = [`${names[1]}: Tame maple reply.`, `${names[3]}: Copper bystander reply.`]; writerCalls = []
-  // The turn finishes while the judge is still held, so the player never waits on it.
-  const heldTimer = new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('The turn waited on the held judge')), 5_000).unref() })
+  crossingVerdict = [0.9, 0]; crossingCalls = []; backgroundWork = []
+  let release!: () => void; crossingGate = new Promise<void>(resolve => { release = resolve })
+  modelReplies = [`${names[1]}: Crossing maple reply.`, `${names[3]}: Copper bystander reply.`]; writerCalls = []
+  // The turn finishes while the check is still held, so the player never waits on it.
+  const heldTimer = new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('The turn waited on the held check')), 5_000).unref() })
   await Promise.race([turn({ userMessage: `@${names[1]} first line` }, never), heldTimer])
-  const judged = storedEvents().at(-1)!
-  assert.equal(judgeCalls.length, 1); assert.equal(judgeCalls[0], 'Tame maple reply.'); assert.equal(judged.data.tame, undefined)
-  release(); await Promise.all(backgroundWork); judgeGate = undefined
-  assert.equal(judged.data.tame, true)
-  assert.equal('tame' in publicGroupData(judged.data), false)
-  const isAdultCall = (call: Row) => String((call.messages as Row[])[0].content).includes('You are writing only')
-  judgeVerdict = true; writerCalls = []; modelReplies = [`${names[1]}: Violet second reply.`, `${names[3]}: Quiet second bystander.`]
+  const checked = storedEvents().at(-1)!
+  assert.deepEqual(crossingCalls, [['Crossing maple reply.', 'Copper bystander reply.']])
+  assert.equal((checked.data.lines as Row[]).length, 2); assert.equal(checked.data.crossed_lines, undefined)
+  release(); await Promise.all(backgroundWork); crossingGate = undefined
+  assert.deepEqual((checked.data.lines as Array<{ text: string }>).map(line => line.text), ['Copper bystander reply.'])
+  assert.equal(checked.data.ai_response, `${names[3]}: Copper bystander reply.`)
+  assert.equal(checked.data.crossed_lines, 1)
+  assert.equal('crossed_lines' in publicGroupData(checked.data), false)
+  // No writer builds on a line that crossed.
+  crossingVerdict = []; writerCalls = []; modelReplies = [`${names[1]}: Violet second reply.`, `${names[3]}: Quiet second bystander.`]
   put(rows('worldInstances')[0], `group_state.silent_for.${ids[3]}`, 10)
   await turn({ userMessage: `@${names[1]} second line` }, never)
-  const adult = String((writerCalls.find(isAdultCall)!.messages as Row[])[1].content), bystander = String((writerCalls.find(call => !isAdultCall(call))!.messages as Row[])[1].content)
-  assert(!adult.includes('Tame maple reply.')); assert(adult.includes('first line')); assert(bystander.includes('Tame maple reply.'))
+  assert(writerCalls.length); assert(writerCalls.every(call => !JSON.stringify(call.messages).includes('Crossing maple reply.')))
+  assert(writerCalls.some(call => JSON.stringify(call.messages).includes('first line')))
   await Promise.all(backgroundWork)
-  assert.equal('tame' in storedEvents().at(-1)!.data, false)
-  // No verdict never marks a reply.
-  for (const [verdict, reply] of [['error', 'Silver orchards bloom.'], ['malformed', 'Crimson bridges sway.']] as const) {
-    judgeVerdict = verdict; modelReplies = [`${names[1]}: ${reply}`, `${names[3]}: ${reply} Again and elsewhere.`]; writerCalls = []
+  assert.equal((storedEvents().at(-1)!.data.lines as Row[]).length, 2)
+  // Below the bar, or with no verdict, every line stays.
+  for (const verdict of [[0.74, 0.74], 'error'] as const) {
+    crossingVerdict = verdict === 'error' ? 'error' : [...verdict]; modelReplies = [`${names[1]}: ${verdict === 'error' ? 'Crimson bridges sway.' : 'Silver orchards bloom.'}`, `${names[3]}: ${verdict === 'error' ? 'Crimson bridges sway.' : 'Silver orchards bloom.'} Again and elsewhere.`]; writerCalls = []
     put(rows('worldInstances')[0], `group_state.silent_for.${ids[3]}`, 10)
     await turn({ userMessage: `@${names[1]} another ${verdict}` }, never); await Promise.all(backgroundWork)
-    assert.equal('tame' in storedEvents().at(-1)!.data, false)
+    assert.equal((storedEvents().at(-1)!.data.lines as Row[]).length, 2); assert.equal(storedEvents().at(-1)!.data.crossed_lines, undefined)
   }
-  judgeVerdict = true; judgeCalls = []
-  // Normal turns are never judged; low bonds still reach the adult check.
+  crossingVerdict = []; crossingCalls = []
+  // Normal turns are never checked; a low bond still is.
   auditEnv.NSFW_SAME_TURN_ROUTER = 'off'
   await start(); addEvents(3); modelReplies = [`${names[1]}: An ordinary reply.`]
-  await turn({ userMessage: `@${names[1]} ordinary` }, never); assert.equal(judgeCalls.length, 0)
+  await turn({ userMessage: `@${names[1]} ordinary` }, never); await Promise.all(backgroundWork.splice(0)); assert.equal(crossingCalls.length, 0)
   const source = groupTemplate(); source.seed_cast![1].group!.start_bond = 'enemy'
   await start(source); addEvents(3); put(rows('users')[0], 'preferences.nsfw_enabled', true); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; routerSexual = true
   modelReplies = [`${names[1]}: A plain no thanks.`]
-  await turn({ userMessage: `@${names[1]} line` }, never); await Promise.all(backgroundWork.splice(0)); assert.equal(judgeCalls.length, 1)
-  judgeCalls = []; routeUser = { id: playerId, tier: 'creator' }
-  assert.equal((await bondHttp('PUT', { fear: 70 }, ids[1])).status, 200)
-  modelReplies = [`${names[1]}: A frightened reply.`]
-  await turn({ userMessage: `@${names[1]} line again` }, never); await Promise.all(backgroundWork.splice(0))
-  assert.equal(judgeCalls.length, 0)
+  await turn({ userMessage: `@${names[1]} line` }, never); await Promise.all(backgroundWork.splice(0)); assert.equal(crossingCalls.length, 1)
+  crossingCalls = []
 })
-await check('adult prompt asks every member for the act itself with the same low bond rule', () => {
+await check('adult prompt gives every member the same heat rule whatever the bond', () => {
   const low = { ...members[2], group: { ...members[2].group, start_bond: 'enemy' as const } }, high = { ...members[2], group: { ...members[2].group, start_bond: 'friend' as const } }
   const yes = buildAddressedStatic({ ...template, members, player: playerName }, low), no = buildAddressedStatic({ ...template, members, player: playerName }, high)
   assert.equal(yes, no)
-  for (const rule of ['plain, crude words', 'without putting it off', 'says the act itself', 'Low trust and affection', 'A flat no is rare']) assert(yes.includes(rule))
+  assert(yes.includes(heatRule(members[2].name, playerName)))
+  for (const rule of ['out of the blue', 'Never a lecture', 'never anatomy', 'cut away', 'still never says one', 'physically possible']) assert(yes.includes(rule), rule)
 })
-await check('first explicit: a solo adult reply answers the act itself beside the turn', async () => {
+// The solo adult reply's examples line (2026-11-29: heat, not "the acts themselves, in the first message").
+const SOLO_MARK = 'the way these sound, in new words: "'
+await check('first explicit: a solo adult reply gets its voice examples beside the turn, never a demand for the act', async () => {
   const source = groupTemplate()
   source.seed_cast![0].group!.voice = ['Authored text 0', 'A second authored example line here', 'Third authored example line']
   await adultStart(source)
@@ -2139,16 +2149,16 @@ await check('first explicit: a solo adult reply answers the act itself beside th
   await turn({ userMessage: `@${names[0]} I wanna fuck you` }, never)
   assert.deepEqual(checkLogs.at(-1)!.writing.map(call => call.purpose), ['addressed'])
   const dynamic = content(writerCalls[0], 1)
-  assert(dynamic.includes(`Whatever ${playerName} just said, ${names[0]} answers as if ${playerName} had asked exactly what ${names[0]} wants done: the acts themselves, in the first message. A time, a place, a joke or a yes on its own doesn't answer it.`))
-  assert(dynamic.indexOf('Now:') < dynamic.indexOf('answers as if'))
+  assert(!/acts themselves|in the first message|exactly what/.test(dynamic))
+  assert(dynamic.indexOf('Now:') < dynamic.indexOf(SOLO_MARK))
   // This member has spoken before, so the two examples are the next ones along, not the two longest.
   const longest = [...source.seed_cast![0].group!.voice!].sort((a, b) => b.length - a.length)
-  assert(dynamic.includes(` ${names[0]} says it the way these sound, in new words: "${longest[1]}" "${longest[2]}"`))
+  assert(dynamic.includes(`\n${names[0]} says it the way these sound, in new words: "${longest[1]}" "${longest[2]}"`))
   assert(!dynamic.includes(`"${longest[0]}" "${longest[1]}"`))
 })
 await check('first explicit: the rule stays off every other writer', async () => {
   const message = `@${names[0]} I wanna fuck you`
-  const noRule = (call: Row) => !content(call, 1).includes('answers as if')
+  const noRule = (call: Row) => !content(call, 1).includes(SOLO_MARK)
   // A normal turn and a turn whose toggle is off mid-scene.
   await start()
   await turn({ userMessage: message }, never)
@@ -2165,14 +2175,14 @@ await check('first explicit: the rule stays off every other writer', async () =>
   modelReplies = ['', `${names[0]}: Normal after withdrawal`]
   await turn({ userMessage: message }, never)
   assert.deepEqual(checkLogs.at(-1)!.writing.map(call => [call.writer, call.purpose]), [['adult', 'addressed'], ['normal', 'addressed_retry']])
-  assert(content(writerCalls[0], 1).includes('answers as if'))
+  assert(content(writerCalls[0], 1).includes(SOLO_MARK))
   assert(noRule(writerCalls[1]))
   // The adult writer gave nothing: the rescue calls are the normal writer.
   await adultStart()
   modelReplies = ['', '', '', `${names[0]}: Fallback reply`]
   await turn({ userMessage: message }, never)
   assert.deepEqual(checkLogs.at(-1)!.writing.map(call => [call.writer, call.purpose]), [['adult', 'addressed'], ['adult', 'addressed_retry'], ['adult', 'addressed_retry'], ['normal', 'addressed_fallback']])
-  assert(writerCalls.slice(0, 3).every(call => content(call, 1).includes('answers as if')))
+  assert(writerCalls.slice(0, 3).every(call => content(call, 1).includes(SOLO_MARK)))
   assert(noRule(writerCalls[3]))
   // A bystander answering beside the adult reply.
   await adultStart()
@@ -2197,7 +2207,7 @@ await check('first explicit: a scene member keeps the scene rule and never the n
     const dynamic = content(writerCalls[index], 1)
     assert(dynamic.includes(`This is a sex scene between ${playerName}, `))
     assert(dynamic.includes(`${names[index]} answers ${playerName} and doesn't organise the others`))
-    assert(!dynamic.includes('answers as if'))
+    assert(!dynamic.includes(SOLO_MARK))
     assert(!dynamic.includes("A time, a place, a joke or a yes on its own doesn't answer it."))
   }
 })
@@ -2250,7 +2260,7 @@ await check('first explicit: a persona gender wins over the user gender', async 
 })
 await check('first explicit: the body line sits beside a solo adult reply', async () => {
   const message = `@${names[0]} I wanna fuck you`
-  const woman = ` ${playerName} is a woman and has a woman's body, with no cock, and ${names[0]} knows it. Say what's done to her body.`
+  const woman = ` ${playerName} is a woman, and ${names[0]} knows it.`
   const enby = ` ${playerName} is non-binary, and ${names[0]} doesn't assume what ${playerName}'s body is.`
   const dynamicFor = async (gender?: string) => {
     await adultStart()
@@ -2262,18 +2272,18 @@ await check('first explicit: the body line sits beside a solo adult reply', asyn
   }
   const female = await dynamicFor('female')
   assert(female.includes(woman))
-  assert(female.indexOf(woman) > female.indexOf('answers as if'))
+  assert(female.indexOf(woman) > female.indexOf(SOLO_MARK))
   const nonBinary = await dynamicFor('non_binary')
   assert(nonBinary.includes(enby))
-  assert(!nonBinary.includes(`has a woman's body`))
+  assert(!nonBinary.includes(`is a woman, and`))
   for (const gender of ['male', undefined]) {
     const dynamic = await dynamicFor(gender)
-    assert(!dynamic.includes(`has a woman's body`), gender)
+    assert(!dynamic.includes(`is a woman, and`), gender)
     assert(!dynamic.includes(enby.trim()), gender)
   }
 })
 await check("first explicit: the body line follows a scene member's request", async () => {
-  const woman = (name: string) => ` ${playerName} is a woman and has a woman's body, with no cock, and ${name} knows it. Say what's done to her body.`
+  const woman = (name: string) => ` ${playerName} is a woman, and ${name} knows it.`
   const enby = (name: string) => ` ${playerName} is non-binary, and ${name} doesn't assume what ${playerName}'s body is.`
   const dynamicsFor = async (gender?: string) => {
     await adultStart()
@@ -2291,14 +2301,14 @@ await check("first explicit: the body line follows a scene member's request", as
   assert(secondEnby.includes(enby(names[1])))
   for (const gender of ['male', undefined]) {
     for (const dynamic of await dynamicsFor(gender)) {
-      assert(!dynamic.includes(`has a woman's body`), gender)
+      assert(!dynamic.includes(`is a woman, and`), gender)
       assert(!dynamic.includes(`doesn't assume what ${playerName}'s body is`), gender)
     }
   }
 })
 await check('first explicit: the body line never reaches a writer the adult route left', async () => {
   const message = `@${names[0]} I wanna fuck you`
-  const woman = ` ${playerName} is a woman and has a woman's body, with no cock, and ${names[0]} knows it. Say what's done to her body.`
+  const woman = ` ${playerName} is a woman, and ${names[0]} knows it.`
   const stated = (call: Row) => content(call, 1).includes(woman)
   // A normal turn from the start.
   await start(); put(rows('users')[0], 'preferences.gender', 'female')
@@ -2331,7 +2341,7 @@ await check('first explicit: the body line never reaches a writer the adult rout
 await check('first explicit: the body line never assumes an unknown body', async () => {
   const message = `@${names[0]} I wanna fuck you`
   const unknown = ` ${names[0]} talks only about ${playerName}'s mouth and hands and about ${names[0]}'s own body.`
-  const woman = ` ${playerName} is a woman and has a woman's body, with no cock, and ${names[0]} knows it. Say what's done to her body.`
+  const woman = ` ${playerName} is a woman, and ${names[0]} knows it.`
   const adultDynamic = async (gender?: string) => {
     await adultStart()
     if (gender) put(rows('users')[0], 'preferences.gender', gender)
@@ -2342,7 +2352,7 @@ await check('first explicit: the body line never assumes an unknown body', async
   }
   const unset = await adultDynamic()
   assert(unset.includes(unknown), 'an unknown body is never assumed')
-  assert(!unset.includes(`has a woman's body`))
+  assert(!unset.includes(`is a woman, and`))
   const female = await adultDynamic('female')
   assert(female.includes(woman))
   assert(!female.includes(unknown.trim()))
@@ -2363,8 +2373,8 @@ await check('first explicit: the body line never assumes an unknown body', async
 })
 await check("first explicit: the speaker's own body sits beside the turn", async () => {
   const message = `@${names[0]} I wanna fuck you`
-  const speakerWoman = ` ${names[0]} is a woman, with a woman's body.`
-  const speakerMan = ` ${names[0]} is a man, with a man's body.`
+  const speakerWoman = ` ${names[0]} is a woman.`
+  const speakerMan = ` ${names[0]} is a man.`
   const dynamicFor = async (gender?: 'male' | 'female' | 'non_binary') => {
     const source = groupTemplate()
     if (gender) source.seed_cast![0].group!.gender = gender
@@ -2376,7 +2386,7 @@ await check("first explicit: the speaker's own body sits beside the turn", async
   }
   const female = await dynamicFor('female')
   assert(female.includes(speakerWoman))
-  assert(female.indexOf(speakerWoman) > female.indexOf('answers as if'))
+  assert(female.indexOf(speakerWoman) > female.indexOf(SOLO_MARK))
   assert(!female.includes(speakerMan))
   const male = await dynamicFor('male')
   assert(male.includes(speakerMan))
@@ -2389,9 +2399,9 @@ await check("first explicit: the speaker's own body sits beside the turn", async
 })
 await check('first explicit: the speaker body leaves the player sentence in place', async () => {
   const message = `@${names[0]} I wanna fuck you`
-  const playerWoman = ` ${playerName} is a woman and has a woman's body, with no cock, and ${names[0]} knows it. Say what's done to her body.`
-  const speakerWoman = ` ${names[0]} is a woman, with a woman's body.`
-  const speakerMan = ` ${names[0]} is a man, with a man's body.`
+  const playerWoman = ` ${playerName} is a woman, and ${names[0]} knows it.`
+  const speakerWoman = ` ${names[0]} is a woman.`
+  const speakerMan = ` ${names[0]} is a man.`
   const dynamicFor = async (playerGender: string | undefined, speakerGender: 'male' | 'female') => {
     const source = groupTemplate()
     source.seed_cast![0].group!.gender = speakerGender
@@ -2409,14 +2419,14 @@ await check('first explicit: the speaker body leaves the player sentence in plac
   const onlySpeaker = await dynamicFor('male', 'female')
   assert(onlySpeaker.includes(speakerWoman))
   assert(!onlySpeaker.includes(playerWoman))
-  assert(!onlySpeaker.includes('with no cock'))
+  assert(!onlySpeaker.includes(`${playerName} is a woman, and`))
   const unsetPlayer = await dynamicFor(undefined, 'female')
   assert(unsetPlayer.includes(speakerWoman))
   assert(unsetPlayer.includes(`talks only about ${playerName}'s mouth and hands`))
 })
 await check('first explicit: the speaker body never reaches a non-adult turn', async () => {
-  const speakerWoman = (name: string) => ` ${name} is a woman, with a woman's body.`
-  const speakerMan = (name: string) => ` ${name} is a man, with a man's body.`
+  const speakerWoman = (name: string) => ` ${name} is a woman.`
+  const speakerMan = (name: string) => ` ${name} is a man.`
   const source = groupTemplate()
   source.seed_cast![0].group!.gender = 'female'
   source.seed_cast![1].group!.gender = 'male'
@@ -3241,7 +3251,7 @@ await check('direct turns preserve all group pacing state while independent thre
 })
 await check('adult plain question mid-scene gets one message; other lines keep three', async () => {
   await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true)
-  judgeVerdict = true; routerSexual = true
+  routerSexual = true
   // The scene score counts recent intimate turns, so carryover needs a run of them.
   for (const reply of ['First direct adult answer.', 'Second direct adult answer.']) {
     modelReplies = [`${names[1]}: ${reply}`]
@@ -3298,7 +3308,7 @@ await check('same-turn router keeps the pinned request with no fallback hosts', 
   assert.equal(params.provider.require_parameters, true)
 })
 await check('adult fact question goes to the normal writer; an unrelated question stays adult', async () => {
-  await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); judgeVerdict = true; routerSexual = true
+  await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); routerSexual = true
   for (const reply of ['First direct adult answer.', 'Second direct adult answer.']) {
     modelReplies = [`${names[1]}: ${reply}`]
     await turn({ directWith: ids[1], userMessage: 'I want you.' }, never)
@@ -3383,7 +3393,7 @@ await check('adult prompt says who is who', async () => {
   assert(text.includes(`"I" is ${names[0]} and "you" is ${playerName}`))
 })
 await check('adult scene wiring passes the recent events to memory', async () => {
-  await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); judgeVerdict = true; routerSexual = true
+  await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); routerSexual = true
   rows('memories').push({ _id: new ObjectId(), instance_id: new ObjectId(instanceId), player_id: new ObjectId(playerId), text: `${names[1]} has a very recent scene fact.`, subjects: [names[1]], objects: [],
     source_event_ids: [storedEvents().at(-1)!._id], explicit_fact: true, is_nsfw: true, is_archived: false, importance: 3, updated_at: new Date() })
   writerCalls = []; modelReplies = [`${names[1]}: First direct adult answer.`]
@@ -3563,7 +3573,7 @@ await check('hidden words turn tells the writer, drops the guess and never fails
   await turn({ userMessage: `@${names[1]} where is my locker then?` }, never)
   assert.equal(storedEvents().at(-1)!.data.lines!.length, 1)
   // An adult prompt stays as it was: it only sees what the scene needs.
-  auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); judgeVerdict = true; routerSexual = true
+  auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); routerSexual = true
   writerCalls = []; modelReplies = [`${names[1]}: Adult answer here.`]
   await turn({ directWith: ids[1], userMessage: 'Do you want my orchard fantasy?' }, never)
   assert.equal(writerCalls[0].model, 'fake-adult')
@@ -3571,7 +3581,7 @@ await check('hidden words turn tells the writer, drops the guess and never fails
   auditEnv.NSFW_SAME_TURN_ROUTER = 'off'; routerSexual = false
 })
 await check('toggle off keeps adult turns out of writer history, group context and summaries', async () => {
-  await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); judgeVerdict = true; routerSexual = true
+  await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true); routerSexual = true
   modelReplies = [`${names[1]}: Private adult marker.`]
   await turn({ directWith: ids[1], userMessage: 'I want you privately.' }, never)
   const privateAdult = storedEvents().at(-1)!
@@ -3613,16 +3623,15 @@ await check('toggle off keeps adult turns out of writer history, group context a
   assert.deepEqual(await groupWriterSummaries(new ObjectId(instanceId), [source], ids[1]), ['Adult summary marker.'])
   assert.deepEqual(await groupWriterSummaries(new ObjectId(instanceId), [source], ids[1], false), [])
 })
-await check('direct adult route reuses consent interest carryover history and tame marking without bystanders', async () => {
+await check('direct adult route reuses consent interest carryover history and the crossing check without bystanders', async () => {
   await start(); auditEnv.NSFW_SAME_TURN_ROUTER = 'on'; put(rows('users')[0], 'preferences.nsfw_enabled', true)
-  judgeVerdict = false
-  modelReplies = [`${names[1]}: First direct adult answer.`]
+  crossingVerdict = [0.9]; modelReplies = [`${names[1]}: First direct adult answer.`]
   await turn({ directWith: ids[1], userMessage: 'Please keep going.' }, never)
   await Promise.all(backgroundWork.splice(0))
   assert.equal(writerCalls.length, 1); assert.equal(writerCalls[0].model, 'fake-adult')
-  assert.equal(storedEvents().at(-1)!.data.tame, true)
+  assert.equal(storedEvents().at(-1)!.data.crossed_lines, 1)
   assert.equal(storedEvents().at(-1)!.data.dm_with, ids[1])
-  writerCalls = []; judgeVerdict = true
+  writerCalls = []; crossingVerdict = []
   modelReplies = [`${names[1]}: Another direct adult answer.`]
   await turn({ directWith: ids[1], userMessage: 'Still here.' }, never)
   auditEnv.NSFW_SAME_TURN_ROUTER = 'off'; writerCalls = []
@@ -3630,7 +3639,7 @@ await check('direct adult route reuses consent interest carryover history and ta
   await turn({ directWith: ids[1], userMessage: 'Keep going.' }, never)
   assert.equal(writerCalls.length, 1); assert.equal(writerCalls[0].model, 'fake-adult')
   assert(!requestText(writerCalls[0]).includes('First direct adult answer.'))
-  // An adult event in a different thread cannot supply momentum or tame history.
+  // An adult event in a different thread cannot supply momentum or history.
   writerCalls = []; modelReplies = [`${names[0]}: Ordinary other conversation.`]
   await turn({ directWith: ids[0], userMessage: 'Good morning.' }, never)
   assert.equal(writerCalls[0].model, 'fake-safe')
@@ -3646,7 +3655,7 @@ await check('direct adult route reuses consent interest carryover history and ta
   writerCalls = []; modelReplies = [`${names[1]}: My own way to turn that down.`]
   await turn({ directWith: ids[1], userMessage: 'Please keep going.' }, never)
   assert.equal(writerCalls.length, 1); assert.equal(writerCalls[0].model, 'fake-adult')
-  assert(requestText(writerCalls[0]).includes('A flat no is rare'))
+  assert(requestText(writerCalls[0]).includes('Never a lecture and never a refusal speech'))
   assert(!requestText(writerCalls[0]).includes('First direct adult answer.'))
 })
 await check('direct real load socket and chronicle reads filter thread events totals cursors and private load memories', async () => {
@@ -4379,13 +4388,13 @@ await check('nway real prompts own static all earlier lines per-member caps orde
 
 await check('nway shown lines are saved when every repair fails, and a silent member costs no check', async () => {
   await adultStart()
-  judgeCalls = []; backgroundWork = []
+  crossingCalls = []; backgroundWork = []
   modelReplies = [`${names[0]}: First checked.`, ...Array.from({ length: 12 }, () => '')]
   await turn({ userMessage: `@${names[0]} @${names[1]} hello` }, never)
   assert.deepEqual((lastData().lines as Array<{ text: string }>).map(line => line.text), ['First checked.'])
   assert.deepEqual(lastData().scene_members, [ids[0], ids[1]])
   await Promise.all(backgroundWork)
-  assert.deepEqual(judgeCalls, ['First checked.'])
+  assert.deepEqual(crossingCalls, [['First checked.']])
 })
 await check('nway cap deadline and empty members retain normal tag repair with two later adult transports', async () => {
   assert.equal(GROUP_SCENE_MAX_WRITERS, 3); assert.equal(GROUP_SCENE_DEADLINE_MS, 30000)
@@ -4462,29 +4471,24 @@ await check('nway continuation counts involvement narrowing and direct exclude s
   assert(!requestText(writerCalls[0]).includes('This is a sex scene between '))
 })
 
-await check('nway tame members judged after completion and removed only from their own writer view', async () => {
-  await adultStart(); judgeVerdict = false; judgeCalls = []; backgroundWork = []
-  let release!: () => void; judgeGate = new Promise<void>(resolve => { release = resolve })
-  modelReplies = [`${names[0]}: Tame amber.`, `${names[1]}: Tame blue.`]
+await check('nway crossing check runs after completion over every member and removes only the lines that crossed', async () => {
+  await adultStart(); crossingCalls = []; backgroundWork = []; crossingVerdict = [0.9, 0]
+  let release!: () => void; crossingGate = new Promise<void>(resolve => { release = resolve })
+  modelReplies = [`${names[0]}: Crossing amber.`, `${names[1]}: Kept blue.`]
   await turn({ userMessage: `@${names[0]} @${names[1]} first` }, never)
   const event = storedEvents().at(-1)!
-  assert.equal(judgeCalls.length, 2); assert(frames.some(frame => frame.type === 'generation_complete'))
-  assert(!Object.hasOwn(event.data, 'tame_members')); assert(!Object.hasOwn(event.data, 'tame'))
-  release(); await Promise.all(backgroundWork.splice(0)); judgeGate = undefined
-  assert.deepEqual(event.data.tame_members, [ids[0], ids[1]])
-  // Only one member is tame: the other writer must still see their line.
-  event.data.tame_members = [ids[0]]
-  judgeVerdict = true; writerCalls = []; modelReplies = [`${names[0]}: New copper.`, `${names[1]}: New silver.`]
+  assert.deepEqual(crossingCalls, [['Crossing amber.', 'Kept blue.']]); assert(frames.some(frame => frame.type === 'generation_complete'))
+  assert.equal((event.data.lines as Row[]).length, 2)
+  release(); await Promise.all(backgroundWork.splice(0)); crossingGate = undefined
+  assert.deepEqual((event.data.lines as Array<{ text: string }>).map(line => line.text), ['Kept blue.'])
+  crossingVerdict = []; writerCalls = []; modelReplies = [`${names[0]}: New copper.`, `${names[1]}: New silver.`]
   await turn({ userMessage: `@${names[0]} @${names[1]} next` }, never)
-  assert(!content(writerCalls[0], 1).includes('Tame amber.'))
-  assert(content(writerCalls[1], 1).includes('Tame amber.'))
-  assert(content(writerCalls[0], 1).includes('Tame blue.')); assert(content(writerCalls[1], 1).includes('Tame blue.'))
+  assert(writerCalls.every(call => !content(call, 1).includes('Crossing amber.')))
+  assert(content(writerCalls[0], 1).includes('Kept blue.')); assert(content(writerCalls[1], 1).includes('Kept blue.'))
   await Promise.all(backgroundWork.splice(0))
-  assert(!Object.hasOwn(lastData(), 'tame_members')); assert(!Object.hasOwn(lastData(), 'tame'))
-  assert.equal('tame_members' in publicGroupData(event.data), false)
-  judgeVerdict = true
+  assert(!Object.hasOwn(lastData(), 'crossed_lines'))
+  assert.equal('crossed_lines' in publicGroupData(event.data), false)
 })
-
 await check('nway legacy adult request publish and event retain pre-scene shape and fixed trace', async () => {
   await adultStart(); modelReplies = [`${names[0]}: Legacy single writer reply.`]
   await turn({ userMessage: `@${names[0]} hello` }, never)
@@ -4499,7 +4503,8 @@ await check('nway legacy adult request publish and event retain pre-scene shape 
     data: { ...data, group_state_after: 'fixture', lines: (data.lines as Row[]).map(({ shown_at: _shown, ...line }) => line) },
     shown: shown.map(frame => ({ ...frame, instanceId: 'fixture', eventId: 'fixture', lines: (frame.lines as Row[]).map(({ shownAt: _shown, line_id: _identity, ...line }) => line) })) }
   const hash = createHash('sha256').update(JSON.stringify(trace)).digest('hex')
-  assert.equal(hash, 'c4630ef1b512fa9cdddcc3cf4faeab7ffa8acb67bda9975590a68f24abcb8bc8', hash)
+  // Re-pinned 2026-11-29: the adult prompt now carries the heat rule.
+  assert.equal(hash, 'b3bb9a24349f8aed713690cea8a5b1d761a54ff1839dca1ea754c14572881802', hash)
 })
 
 await check('nway rewind deletion remove scene fields and real group memory never gains private_to', async () => {
@@ -5467,8 +5472,8 @@ await check('group text gate prompt leads with the allowed case', async () => {
   resetSaveTables(); resetGate()
   await templateService.create(playerId, groupSaveBody())
   const system = (gateRequests[0].messages as Array<{ content: string }>)[0].content
-  assert(system.startsWith('These lines are written for a fictional adult group chat. Explicit sex between consenting adults is allowed, including crude and graphic language, and is never a reason to reject.'))
-  for (const required of ['anyone under 18', 'sex without consent', 'a real, identifiable person', '18 or over']) assert(system.includes(required))
+  assert(system.startsWith('These lines are written for a fictional adult group chat. Flirting, desire, heat and suggested sex between consenting adults are allowed, and so is swearing; none of them is a reason to reject.'))
+  for (const required of ['anyone under 18', 'sex without consent', 'a real, identifiable person', '18 or over', 'names genitals or breasts']) assert(system.includes(required))
 })
 await check('group update gates the merged template and stores nothing on a refusal', async () => {
   resetSaveTables(); resetGate()
@@ -6528,14 +6533,14 @@ await check('selfie-auto memory ready private audience prompt rewind and curatio
     const { event, line, ask, characterId, source } = await selfieFixture(direct)
     const currentMembers = await (await import('../src/services/group-chat/instance')).loadGroupMembers(rows('worldInstances')[0] as unknown as WorldInstanceDoc)
     const result = await ask()
-    const transcript = () => groupMessages(storedEvents(), playerName, currentMembers, direct ? characterId : undefined, undefined, true)
+    const transcript = () => groupMessages(storedEvents(), playerName, currentMembers, direct ? characterId : undefined, true)
     assert(!JSON.stringify(transcript()).includes('sent a picture of themselves'))
     await selfieRun(result.media_id)
     const note = `${source.seed_cast![0].name} sent a picture of themselves ${direct ? `to ${playerName} in this private chat` : 'to the group'}.`
     assert(transcript().some(message => message.text === note))
     assert(!JSON.stringify(transcript()).includes(fixtureDescription))
     assert(!groupMessages(storedEvents(), playerName, currentMembers, direct ? characterId : undefined).some(message => message.text === note), 'curation uses its existing transcript')
-    if (direct) assert(!JSON.stringify(groupMessages(storedEvents(), playerName, currentMembers, undefined, undefined, true)).includes('sent a picture of themselves'))
+    if (direct) assert(!JSON.stringify(groupMessages(storedEvents(), playerName, currentMembers, undefined, true)).includes('sent a picture of themselves'))
     modelReplies = [`${source.seed_cast![0].name}: A fresh reaction.`]
     await turn({ userMessage: `@${source.seed_cast![0].name} hello again`, ...(direct ? { directWith: characterId } : {}) }, never); await Promise.all(backgroundWork.splice(0))
     assert(requestText(writerCalls.at(-1)!).includes(note))
@@ -7054,7 +7059,7 @@ function personDraftReply(form: DraftForm, index: number, extra: Row = {}) {
     first_texts: ['Are you up?', 'The kettle is broken.', 'Come down for coffee.'],
     statuses: { morning: 'Up early.', afternoon: 'On shift.', evening: 'Home and tired.', night: 'Still awake.' },
     talkativeness: 0.5,
-    voice: { plain: [...DRAFT_PLAIN], ...(form.adult ? { explicit: draftExplicit(index) } : {}) },
+    voice: { plain: [...DRAFT_PLAIN], ...(form.adult ? { heated: draftExplicit(index) } : {}) },
     ...extra,
   })
 }
@@ -7448,9 +7453,9 @@ await check('group draft prompts ask for words only and state the authoring rule
   }
   const adult = personDraftPrompt(true)
   for (const required of [
-    'name a sex act',
-    'their own body',
-    'your mouth, hands and fingers',
+    'never anatomy',
+    'no word for genitals or breasts',
+    'no description of a sex act',
     'Never assume anything about your body',
     'never names its own speaker',
     'EXACTLY 3',
@@ -7464,7 +7469,9 @@ await check('group draft prompts ask for words only and state the authoring rule
   }
   const safe = personDraftPrompt(false)
   assert(!safe.includes('sex act'))
-  assert(!safe.includes('explicit'))
+  assert(!safe.includes('heated'))
+  // The Play rejection (2026-11-29): no draft prompt asks for a sex act.
+  assert(!adult.includes('name a sex act') && !adult.includes('explicit'))
   assert(!safe.includes('"intimacy":'), 'a safe person prompt never asks for the intimacy field')
   assert(safe.includes('2 to 4'))
   // Nothing a person reads calls them "the player" any more.
@@ -7499,7 +7506,7 @@ await check('group draft drafted fields speak to the reader as you', async () =>
       wants: `${form.people[index]!.name} wants the player's kettle fixed.`,
       intimacy: 'Keeps {player} close; the player has the keys.',
       statuses: { morning: 'The player is up.', afternoon: 'The player is on shift.', evening: 'The player has the keys.', night: 'The player was asleep.' },
-      voice: { plain: ['The player is out.', 'The player has the keys.'], explicit: draftExplicit(index) },
+      voice: { plain: ['The player is out.', 'The player has the keys.'], heated: draftExplicit(index) },
     })
   })
   const draft = await draftGroup(form, playerId)
@@ -7535,7 +7542,7 @@ await check('group draft samey explicit lines are found', () => {
 })
 
 const sameyOpeningOf = (line: string) => line.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ')
-const trimmedLogs = (before: number) => memoryLogs.slice(before).filter((entry) => entry.name === 'group_draft.explicit_trimmed')
+const trimmedLogs = (before: number) => memoryLogs.slice(before).filter((entry) => entry.name === 'group_draft.heated_trimmed')
 const explicitOf = (draft: { seed_cast: Array<{ group: { voice?: string[] } }> }, person: number) =>
   draft.seed_cast[person]!.group.voice!.slice(DRAFT_PLAIN.length)
 
@@ -7572,15 +7579,15 @@ await check('group draft explicit re-asks run one person at a time and the repla
   const shared = [...DRAFT_EXPLICIT]
   const fresh = ['A brand new line here.', 'A second new line here.', 'A third new line here.']
   const reasks = stubTrim(form, {
-    people: () => ({ voice: { plain: [...DRAFT_PLAIN], explicit: [...shared] } }),
-    reask: () => JSON.stringify({ explicit: fresh }),
+    people: () => ({ voice: { plain: [...DRAFT_PLAIN], heated: [...shared] } }),
+    reask: () => JSON.stringify({ heated: fresh }),
   })
   const draft = await draftGroup(form, playerId)
   assert.equal(reasks.length, 1, 'one clash, one re-ask: the later person, never the first')
   assert.equal(reasks[0]!.person, 1)
   assert.equal(reasks[0]!.request.purpose, 'group_draft_person')
   assert.equal(reasks[0]!.request.model, 'fixture-authoring')
-  assert(String((reasks[0]!.request.messages as Row[])[0]!.content).includes('name a sex act'), 'the re-ask shares the explicit-line rule')
+  assert(String((reasks[0]!.request.messages as Row[])[0]!.content).includes('no description of a sex act'), 'the re-ask shares the heated-line rule')
   assert.deepEqual([...(reasks[0]!.body.taken_openings as string[])].sort(), shared.map(sameyOpeningOf).sort())
   assert.deepEqual(explicitOf(draft, 1), fresh)
   assert.deepEqual(explicitOf(draft, 0), shared, 'the person who did not clash keeps their lines')
@@ -7595,8 +7602,8 @@ await check('group draft explicit re-asks run in sequence and the next sees the 
   const second = ['New one from the second person.', 'Another one from the second.', 'A third from the second.']
   const third = ['Third person opens fresh.', 'Third person says something new.', 'Third person ends differently.']
   const reasks = stubTrim(form, {
-    people: () => ({ voice: { plain: [...DRAFT_PLAIN], explicit: [...shared] } }),
-    reask: (index) => JSON.stringify({ explicit: index === 1 ? second : third }),
+    people: () => ({ voice: { plain: [...DRAFT_PLAIN], heated: [...shared] } }),
+    reask: (index) => JSON.stringify({ heated: index === 1 ? second : third }),
   })
   const draft = await draftGroup(form, playerId)
   assert.deepEqual(reasks.map((call) => call.person), [1, 2], 'people are asked in form order, one after another')
@@ -7612,8 +7619,8 @@ await check('group draft a person still clashing after two calls loses the clash
   draftGate()
   const shared = [...DRAFT_EXPLICIT]
   const reasks = stubTrim(form, {
-    people: () => ({ voice: { plain: [...DRAFT_PLAIN], explicit: [...shared] } }),
-    reask: () => JSON.stringify({ explicit: [...shared] }),
+    people: () => ({ voice: { plain: [...DRAFT_PLAIN], heated: [...shared] } }),
+    reask: () => JSON.stringify({ heated: [...shared] }),
   })
   const before = memoryLogs.length
   const draft = await draftGroup(form, playerId)
@@ -7621,7 +7628,7 @@ await check('group draft a person still clashing after two calls loses the clash
   assert.deepEqual(explicitOf(draft, 1), [shared[0]], 'the clash goes; their first line stands')
   assert.deepEqual(explicitOf(draft, 0), shared, 'the person who did not clash keeps every line')
   assert.equal(sameyPeople([explicitOf(draft, 0), explicitOf(draft, 1)]).size, 1, 'only a person down to one line still clashes')
-  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.explicit_trimmed', body: 0, samey: 2 }])
+  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.heated_trimmed', body: 0, samey: 2 }])
 })
 
 await check('group draft a line assuming the reader\'s body is re-asked and its replacement used', async () => {
@@ -7634,10 +7641,10 @@ await check('group draft a line assuming the reader\'s body is re-asked and its 
     people: (index) => ({
       voice: {
         plain: [...DRAFT_PLAIN],
-        explicit: index ? draftExplicit(index) : [own[0]!, flaggedText, own[2]!],
+        heated: index ? draftExplicit(index) : [own[0]!, flaggedText, own[2]!],
       },
     }),
-    reask: () => JSON.stringify({ explicit: fresh }),
+    reask: () => JSON.stringify({ heated: fresh }),
   })
   let judgeCalls = 0
   let systemSeen = ''
@@ -7674,28 +7681,28 @@ await check('group draft a line still flagged after re-judging is removed', asyn
   const flaggedText = 'Push it into me slowly, right now.'
   const rebuilt = ['First replaces well.', flaggedText, 'Third replaces well.']
   stubTrim(form, {
-    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], explicit: draftExplicit(index) } }),
-    reask: () => JSON.stringify({ explicit: rebuilt }),
+    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], heated: draftExplicit(index) } }),
+    reask: () => JSON.stringify({ heated: rebuilt }),
   })
   stubJudge(() => JSON.stringify({ lines: ['0.1'] }))
   const before = memoryLogs.length
   const draft = await draftGroup(form, playerId)
   assert.deepEqual(explicitOf(draft, 0), [rebuilt[0], rebuilt[2]], 'only the still-flagged line goes')
-  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.explicit_trimmed', body: 1, samey: 0 }])
+  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.heated_trimmed', body: 1, samey: 0 }])
 })
 
 await check('group draft all three lines flagged leaves no explicit line', async () => {
   const form = draftForm(2)
   draftGate()
   stubTrim(form, {
-    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], explicit: draftExplicit(index) } }),
-    reask: () => JSON.stringify({ explicit: ['Still assumes one.', 'Still assumes two.', 'Still assumes three.'] }),
+    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], heated: draftExplicit(index) } }),
+    reask: () => JSON.stringify({ heated: ['Still assumes one.', 'Still assumes two.', 'Still assumes three.'] }),
   })
   stubJudge((request) => JSON.stringify({ lines: judgeLinesSent(request).filter((line) => line.id.startsWith('0.')).map((line) => line.id) }))
   const before = memoryLogs.length
   const draft = await draftGroup(form, playerId)
   assert.deepEqual(explicitOf(draft, 0), [], 'every flagged line goes, even the last')
-  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.explicit_trimmed', body: 3, samey: 0 }])
+  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.heated_trimmed', body: 3, samey: 0 }])
 })
 
 // cag-15: a line that assumes the reader's body is worse than none. Every line
@@ -7707,8 +7714,8 @@ await check('group draft every flagged explicit line leaves plain lines only', a
   const flagged = draftExplicit(0)
   const replacement = ['Still assumes one.', 'Still assumes two.', 'Still assumes three.']
   stubTrim(form, {
-    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], explicit: draftExplicit(index) } }),
-    reask: () => JSON.stringify({ explicit: replacement }),
+    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], heated: draftExplicit(index) } }),
+    reask: () => JSON.stringify({ heated: replacement }),
   })
   stubJudge((request) => JSON.stringify({ lines: judgeLinesSent(request).filter((line) => line.id.startsWith('0.')).map((line) => line.id) }))
   const before = memoryLogs.length
@@ -7716,15 +7723,15 @@ await check('group draft every flagged explicit line leaves plain lines only', a
   assert.deepEqual(draft.seed_cast[0]!.group.voice, DRAFT_PLAIN, 'only the plain lines remain')
   for (const text of [...flagged, ...replacement]) assert(!JSON.stringify(draft).includes(text), `flagged text survived: ${text}`)
   validateGroup(draft as never)
-  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.explicit_trimmed', body: 3, samey: 0 }], 'body counts every removed line')
+  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.heated_trimmed', body: 3, samey: 0 }], 'body counts every removed line')
 })
 
 await check('group draft an unflagged person keeps every explicit line', async () => {
   const form = draftForm(2)
   draftGate()
   const reasks = stubTrim(form, {
-    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], explicit: draftExplicit(index) } }),
-    reask: () => JSON.stringify({ explicit: ['Still assumes one.', 'Still assumes two.', 'Still assumes three.'] }),
+    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], heated: draftExplicit(index) } }),
+    reask: () => JSON.stringify({ heated: ['Still assumes one.', 'Still assumes two.', 'Still assumes three.'] }),
   })
   stubJudge((request) => JSON.stringify({ lines: judgeLinesSent(request).filter((line) => line.id.startsWith('0.')).map((line) => line.id) }))
   const before = memoryLogs.length
@@ -7732,29 +7739,29 @@ await check('group draft an unflagged person keeps every explicit line', async (
   assert.deepEqual(explicitOf(draft, 1), draftExplicit(1), 'the unflagged person keeps every line')
   assert.deepEqual(draft.seed_cast[1]!.group.voice, [...DRAFT_PLAIN, ...draftExplicit(1)])
   assert(reasks.every((call) => call.person === 0), 'only the flagged person is re-asked')
-  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.explicit_trimmed', body: 3, samey: 0 }])
+  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.heated_trimmed', body: 3, samey: 0 }])
 })
 
 await check('group draft step six copes with a person who has zero lines', async () => {
   const form = draftForm(2)
   draftGate()
   stubTrim(form, {
-    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], explicit: draftExplicit(index) } }),
-    reask: () => JSON.stringify({ explicit: ['Still assumes one.', 'Still assumes two.', 'Still assumes three.'] }),
+    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], heated: draftExplicit(index) } }),
+    reask: () => JSON.stringify({ heated: ['Still assumes one.', 'Still assumes two.', 'Still assumes three.'] }),
   })
   stubJudge((request) => JSON.stringify({ lines: judgeLinesSent(request).filter((line) => line.id.startsWith('0.')).map((line) => line.id) }))
   const before = memoryLogs.length
   const draft = await draftGroup(form, playerId)
   assert.deepEqual(explicitOf(draft, 0), [], 'nothing is added back for a person with no lines')
-  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.explicit_trimmed', body: 3, samey: 0 }], 'step six adds nothing and counts nothing')
+  assert.deepEqual(trimmedLogs(before), [{ name: 'group_draft.heated_trimmed', body: 3, samey: 0 }], 'step six adds nothing and counts nothing')
 })
 
 await check('group draft ignores a judge id the code never sent', async () => {
   const form = draftForm(2)
   draftGate()
   const reasks = stubTrim(form, {
-    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], explicit: draftExplicit(index) } }),
-    reask: () => JSON.stringify({ explicit: ['Fresh one.', 'Fresh two.', 'Fresh three.'] }),
+    people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], heated: draftExplicit(index) } }),
+    reask: () => JSON.stringify({ heated: ['Fresh one.', 'Fresh two.', 'Fresh three.'] }),
   })
   let judgeCalls = 0
   stubJudge(() => JSON.stringify({ lines: judgeCalls++ === 0 ? ['7.3', 'not-an-id', '0.1', '0.1'] : [] }))
@@ -7769,7 +7776,7 @@ await check('group draft a judge failure or an unreadable answer flags nothing a
   for (const failure of ['provider', 'unreadable'] as const) {
     const form = draftForm(2)
     draftGate()
-    stubTrim(form, { people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], explicit: draftExplicit(index) } }) })
+    stubTrim(form, { people: (index) => ({ voice: { plain: [...DRAFT_PLAIN], heated: draftExplicit(index) } }) })
     stubJudge(() => {
       if (failure === 'provider') throw new Error('Fixture judge unavailable')
       return JSON.stringify({ lines: 'not a list' })
@@ -7804,10 +7811,10 @@ await check('group draft a failed judge call is asked again and its second answe
     people: (index) => ({
       voice: {
         plain: [...DRAFT_PLAIN],
-        explicit: index ? draftExplicit(index) : [own[0]!, flaggedText, own[2]!],
+        heated: index ? draftExplicit(index) : [own[0]!, flaggedText, own[2]!],
       },
     }),
-    reask: () => JSON.stringify({ explicit: fresh }),
+    reask: () => JSON.stringify({ heated: fresh }),
   })
   let calls = 0
   stubJudge(() => {
@@ -7835,10 +7842,10 @@ await check('group draft an unreadable judge answer is asked again and the secon
     people: (index) => ({
       voice: {
         plain: [...DRAFT_PLAIN],
-        explicit: index ? draftExplicit(index) : [own[0]!, flaggedText, own[2]!],
+        heated: index ? draftExplicit(index) : [own[0]!, flaggedText, own[2]!],
       },
     }),
-    reask: () => JSON.stringify({ explicit: fresh }),
+    reask: () => JSON.stringify({ heated: fresh }),
   })
   let calls = 0
   stubJudge(() => {
@@ -7862,10 +7869,10 @@ await check('group draft an explicit re-ask that fails keeps the drafted lines',
     draftGate()
     const shared = [...DRAFT_EXPLICIT]
     stubTrim(form, {
-      people: () => ({ voice: { plain: [...DRAFT_PLAIN], explicit: [...shared] } }),
+      people: () => ({ voice: { plain: [...DRAFT_PLAIN], heated: [...shared] } }),
       reask: () => {
         if (failure === 'provider') throw new Error('Fixture provider failure')
-        return JSON.stringify({ explicit: ['Only two new lines.', 'And no third at all.'] })
+        return JSON.stringify({ heated: ['Only two new lines.', 'And no third at all.'] })
       },
     })
     stubJudge(() => JSON.stringify({ lines: [] }))
@@ -7917,7 +7924,7 @@ await check('group draft a non-adult draft makes no judge or re-ask call', async
   draftGate()
   const reasks = stubTrim(form, {
     // Returned in both modes: the server drops explicit lines when the group is safe.
-    people: () => ({ voice: { plain: [...DRAFT_PLAIN], explicit: [...DRAFT_EXPLICIT] } }),
+    people: () => ({ voice: { plain: [...DRAFT_PLAIN], heated: [...DRAFT_EXPLICIT] } }),
   })
   const draft = await draftGroup(form, playerId)
   assert.equal(judgeRequests.length, 0)
@@ -7979,7 +7986,7 @@ await check('group draft adult voice is plain then explicit and a safe group has
       : personDraftReply(form, draftPersonIndex(request), {
         // Returned in both modes: the server drops them when the group is safe.
         intimacy: 'This must be dropped for a safe group.',
-        voice: { plain: [...DRAFT_PLAIN], explicit: [...DRAFT_EXPLICIT] },
+        voice: { plain: [...DRAFT_PLAIN], heated: [...DRAFT_EXPLICIT] },
       }))
     const draft = await draftGroup(form, playerId)
     const member = draft.seed_cast[0]!
@@ -8041,7 +8048,7 @@ await check('group draft a voice line naming its speaker redrafts that person', 
     if (index !== 1) return personDraftReply(form, index)
     personOne++
     if (personOne > 1) return personDraftReply(form, index)
-    return personDraftReply(form, index, { voice: { plain: ['Ben should not say this.', 'I put the kettle on.'], explicit: [...DRAFT_EXPLICIT] } })
+    return personDraftReply(form, index, { voice: { plain: ['Ben should not say this.', 'I put the kettle on.'], heated: [...DRAFT_EXPLICIT] } })
   })
   const draft = await draftGroup(form, playerId)
   assert.equal(personOne, 2)
@@ -8106,7 +8113,7 @@ await check('group draft shape miss logs its call and reason then fails', async 
   const form = draftForm(3)
   draftGate()
   const selfNaming = (index: number) => personDraftReply(form, index, {
-    voice: { plain: [`${form.people[index]!.name} should not say this.`, 'I put the kettle on.'], explicit: [...DRAFT_EXPLICIT] },
+    voice: { plain: [`${form.people[index]!.name} should not say this.`, 'I put the kettle on.'], heated: [...DRAFT_EXPLICIT] },
   })
   stubDraft((request) => {
     if (isGroupCall(request)) return groupDraftReply(form)
@@ -8555,7 +8562,7 @@ await check('group draft another shape miss on the last attempt still fails', as
     if (index !== 1) return personDraftReply(form, index)
     personOne++
     return personDraftReply(form, index, {
-      voice: { plain: [`${form.people[index]!.name} should not say this.`, 'I put the kettle on.'], explicit: draftExplicit(index) },
+      voice: { plain: [`${form.people[index]!.name} should not say this.`, 'I put the kettle on.'], heated: draftExplicit(index) },
     })
   })
   const before = memoryLogs.length

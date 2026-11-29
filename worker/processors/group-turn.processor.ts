@@ -18,7 +18,7 @@ import { idString, parseObjectId } from '../../src/utils/mongo-id'
 import { finishGenerationTurn, generationLockKey, waitForPriorGeneration } from '../../src/utils/generation-lock'
 import { liveInstanceExists } from '../../src/utils/live-instance'
 import { startIntentRouter, decideIntentRoute } from '../lib/intent-router'
-import { judgeGroupReply } from '../lib/group-explicit-check'
+import { crossingLines } from '../lib/group-crossing-check'
 import { startGroupSelfies } from '../lib/group-selfies'
 import { startGroupReplyIdeas } from '../lib/group-reply-ideas'
 import { pickStatus } from '../../src/services/group-chat/ideas'
@@ -80,7 +80,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
   recent.reverse()
   const sequence = (latest?.sequence || 0) + 1
   setLLMTraceSequence(sequence)
-  const messagesFromEvents = (events: typeof recent): NamedLine[] => groupMessages(events, instance.group_context!.player, members, directWith, undefined, true)
+  const messagesFromEvents = (events: typeof recent): NamedLine[] => groupMessages(events, instance.group_context!.player, members, directWith, true)
   const playerMessages = (origin === 'player' ? 1 : 0) + await mongoColl.events().countDocuments({
     instance_id: iid, ...groupThreadFilter(directWith), 'data.model_used': { $ne: 'seed' }, 'data.player_input': { $exists: true, $ne: '' },
   }, { limit: 2 })
@@ -99,8 +99,8 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
   const roll = directWith ? { picked: [directWith], tags: [] as string[] } : rollSpeakers(members, state.silent_for, origin, userMessage, rng)
   const groupEvents = directWith ? (await mongoColl.events().find({ instance_id: iid, ...groupThreadFilter() })
     .sort({ sequence: -1 }).limit(8).toArray()).reverse() : undefined
-  const groupContext = groupEvents && groupMessages(groupEvents, config.player, members, undefined, undefined, true).slice(-8)
-  const plainGroupContext = groupEvents && groupMessages(withoutAdultEvents(groupEvents), config.player, members, undefined, undefined, true).slice(-8)
+  const groupContext = groupEvents && groupMessages(groupEvents, config.player, members, undefined, true).slice(-8)
+  const plainGroupContext = groupEvents && groupMessages(withoutAdultEvents(groupEvents), config.player, members, undefined, true).slice(-8)
   const topic = config.topics[state.topics_used % config.topics.length]
   const query = [...messagesFromEvents(recent).slice(-3).map(line => groupLineText(line)),
     origin === 'player' ? groupLineText(playerLine) : `${config.player} is quiet. Topic: ${topic}`].join('\n')
@@ -162,13 +162,10 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     const normalChain = [...new Set([template.model_preferences?.narration_sfw || AI_MODELS.narrationSfw, ...AI_MODELS.narrationSfwFallbacks])]
     const writing: Array<{ writer: string; model: string; purpose: string }> = []
     const addressed = sceneMembers[0] ?? directWith ?? (adult ? pickAddressed(members, origin === 'player' ? userMessage : '', roll.picked) : undefined)
-    const addressedName = members.find(member => member.id === addressed)?.name
-    // A reply the check marked tame stays in the chat, but out of this writer's view,
-    // so one tame reply can't set the tone for the rest of the scene.
     const writerHistory = (memberId: string | undefined) => {
       const name = members.find(member => member.id === memberId)?.name
       const addressedMessages = recent.filter(event => event.data.model_used !== 'seed').flatMap(event =>
-        groupMessages([event], config.player, members, directWith, memberId, true).filter(line => !(event.data.tame === true && line.name === name && !line.picture_sent)))
+        groupMessages([event], config.player, members, directWith, true))
       const otherMessages = addressedMessages.filter(line => groupSpeaker(line) !== config.player && line.name !== name).slice(-3)
       return addressedMessages.filter(line => groupSpeaker(line) === config.player || line.name === name || otherMessages.includes(line))
     }
@@ -177,7 +174,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // chat's newest topic (0 of 12). Their own lines beside the question, scene lines nearest, gave 8 of 12.
     const mentioned = members.filter(member => mentionsMember(userMessage, member.name))
     const askedMember = origin === 'player' && job.data.kind !== 'action' && !adult && userMessage.trim().endsWith('?') && mentioned.length === 1 ? mentioned[0] : undefined
-    const askedOwnLines = (events: typeof recent) => groupMessages(events.filter(event => event.data.model_used !== 'seed'), config.player, members, directWith, askedMember?.id)
+    const askedOwnLines = (events: typeof recent) => groupMessages(events.filter(event => event.data.model_used !== 'seed'), config.player, members, directWith)
       .filter(line => line.name === askedMember?.name).slice(-3).map(line => `- ${line.text}`)
     const askedRule = (consented: boolean) => {
       if (!askedMember) return undefined
@@ -235,8 +232,6 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
             speakers: selected.map(member => member.name), thread: directWith, enabled: consented,
             memories: rag.memoryTexts, openThreads: rag.openThreads || [], raisedBy: addressedPrompt ? userMessage : undefined, recentEvents: recent.slice(-4).map(event => event._id) })
           const shownHistory = consented ? history : plainHistory
-          const shownWriterHistory = consented && selected.length === 1 && recent.some(event => event.data.tame_members?.includes(selected[0].id))
-            ? groupMessages(historyEvents, config.player, members, directWith, selected[0].id, true) : shownHistory
           const shownGroup = consented ? groupContext : plainGroupContext
           const hiddenWords = origin === 'player' && !addressedPrompt ? await groupHiddenWords({ instanceId: iid, thread: directWith, line: userMessage,
             people: [config.player, ...members.map(member => member.name)], known: [...memory.memories, ...memory.openThreads],
@@ -249,7 +244,6 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
           // banter between them. Answering the player, on the same history, gave 22 of 22 live.
           const sceneOthers = selected.length === 1 && sceneMembers.includes(selected[0].id) ? sceneMembers.filter(id => id !== selected[0].id).map(id => members.find(member => member.id === id)!.name) : []
           const sceneHistory = writerHistory(speakers[0])
-          // Proven live: a blunt line read as a proposal and answered with a time and place; 17 of 35 explicit before, 34 of 35 with this rule.
           const soloAdult = stillAdult && !sceneOthers.length && selected.length === 1
           const sceneOwn = sceneOthers.length || soloAdult ? sceneHistory.filter(line => line.name === selected[0].name) : []
           const sceneVoice = sceneOthers.length || soloAdult ? sceneExamples(selected[0], sceneOwn.length, [...request.excludedVoice, ...previousLines.filter(line => line.name === selected[0].name).map(line => line.text)], sceneOwn.at(-1)?.text) : []
@@ -259,20 +253,22 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
           // from 7 of 12 replies down; saying they don't know got that echoed back to the player. Never stated to a writer the adult route left.
           // Paid sample 2026-11-11: a woman member wrote "my cock" with her gender only in the system prompt, so her own body sits beside the turn too.
           const bodyLine = !stillAdult ? '' : knownGender === 'female'
-            ? ` ${config.player} is a woman and has a woman's body, with no cock, and ${selected[0].name} knows it. Say what's done to her body.`
+            ? ` ${config.player} is a woman, and ${selected[0].name} knows it.`
             : knownGender === 'non_binary' ? ` ${config.player} is non-binary, and ${selected[0].name} doesn't assume what ${config.player}'s body is.`
               : knownGender === undefined ? ` ${selected[0].name} talks only about ${config.player}'s mouth and hands and about ${selected[0].name}'s own body.` : ''
           const speakerBody = !stillAdult ? '' : selected[0].group.gender === 'female'
-            ? ` ${selected[0].name} is a woman, with a woman's body.`
-            : selected[0].group.gender === 'male' ? ` ${selected[0].name} is a man, with a man's body.` : ''
+            ? ` ${selected[0].name} is a woman.`
+            : selected[0].group.gender === 'male' ? ` ${selected[0].name} is a man.` : ''
           const adultBody = bodyLine + speakerBody
-          const soloRule = soloAdult ? `Whatever ${config.player} just said, ${selected[0].name} answers as if ${config.player} had asked exactly what ${selected[0].name} wants done: the acts themselves, in the first message. A time, a place, a joke or a yes on its own doesn't answer it.${sceneVoice.length ? ` ${selected[0].name} says it the way these sound, in new words: ${sceneVoice.map(example => `"${example}"`).join(' ')}` : ''}${adultBody}` : undefined
+          // Heat, not explicitness (owner, 2026-11-29): the old rule demanded "the acts themselves,
+          // in the first message". The examples stay, as the character's voice.
+          const soloRule = soloAdult ? `${sceneVoice.length ? `${selected[0].name} says it the way these sound, in new words: ${sceneVoice.map(example => `"${example}"`).join(' ')}` : ''}${adultBody}`.trim() || undefined : undefined
           const dynamic = buildGroupDynamic({ askedRule: selected.some(member => member.id === askedMember?.id) ? askedRule(consented) : undefined, sceneRule: sceneOthers.length ? `This is a sex scene between ${config.player}, ${selected[0].name} and ${sceneOthers.join(' and ')}, and it's happening now. ${selected[0].name} answers ${config.player} and doesn't organise the others or talk about anything else.${sceneVoice.length ? ` ${selected[0].name} says it the way these sound, in new words, about what's happening now: ${sceneVoice.map(example => `"${example}"`).join(' ')}` : ''}${adultBody}` : soloRule, actionPresent: origin === 'player' && job.data.kind === 'action', bonds: selected, notToldAbout: hiddenWords, memories: memory.memories, openThreads: memory.openThreads,
             summaries: addressedPrompt ? [] : consented ? summaries : await groupWriterSummaries(iid, summaryCandidates, directWith, false),
             groupContext: stillAdult ? undefined : shownGroup,
             history: [...(addressedPrompt ? sceneMembers.length ? sceneOthers.length
               // Proven live: long runs of their own replies pulled a character away from their examples.
-              ? sceneHistory.filter(line => line.name !== selected[0].name || sceneOwn.slice(-2).includes(line)) : sceneHistory : addressedHistory : shownWriterHistory), ...(origin === 'player' && split && (laterInScene || (!addressedPrompt && (!sceneMembers.length || consented))) ? [playerLine] : []), ...(split ? sceneMembers.length && !consented ? [] : request.history : [])],
+              ? sceneHistory.filter(line => line.name !== selected[0].name || sceneOwn.slice(-2).includes(line)) : sceneHistory : addressedHistory : shownHistory), ...(origin === 'player' && split && (laterInScene || (!addressedPrompt && (!sceneMembers.length || consented))) ? [playerLine] : []), ...(split ? sceneMembers.length && !consented ? [] : request.history : [])],
             historyLimit: split ? addressedPrompt ? 12 : directWith ? 30 : 5 : 30,
             messageRule: split ? plainQuestion && addressedPrompt ? 'Write one message, answering what was asked.' : sceneOthers.length ? 'Write one short message.' : addressedPrompt || directWith ? 'Write one to three messages.' : 'Each writes one short message.' : undefined,
             now, offsetMinutes: state.tz_offset_minutes, speakers: selected.map(member => member.name),
@@ -388,23 +384,19 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // is waited on once the reply's completion has gone out.
     const ideas = startGroupReplyIdeas(event, { members, player: config.player, template, adult: adult && latestConsent })
     deps.onBackground?.(ideas)
-    if (addressedName && origin === 'player' && (sceneMembers.length || writing.some(call => call.writer === 'adult'))) {
-      const work = Promise.all((sceneMembers.length ? sceneMembers : [addressed!]).map(async memberId => {
-        const name = members.find(member => member.id === memberId)!.name
-        const said = reply.lines.filter(line => line.name === name).map(line => line.text).join('\n')
-        // Past the cap or the deadline a member may have said nothing: no call, and nothing tame.
-        if (sceneMembers.length && !said) return undefined
-        const explicit = await judgeGroupReply(said).catch(error => {
-          log.warn('group.explicit_check_failed', { instanceId, sequence, error: String(error) })
-          return undefined
-        })
-        log.info('group.explicit_check', { instanceId, sequence, explicit })
-        return explicit === false ? memberId : undefined
-      })).then(async verdicts => {
-        const tame = verdicts.filter((id): id is string => id !== undefined)
-        if (tame.length) await mongoColl.events().updateOne({ _id: event._id }, { $set: sceneMembers.length
-          ? { 'data.tame_members': tame } : { 'data.tame': true } })
-      }).catch(error => log.warn('group.explicit_check_failed', { instanceId, sequence, error: String(error) }))
+    // Heat, never anatomy (owner, 2026-11-29). After the reply has gone out, so it never slows
+    // one: a line that crossed leaves the stored chat, so no writer or memory builds on it.
+    if (writing.some(call => call.writer === 'adult') && reply.lines.length) {
+      const work = crossingLines(reply.lines.map(line => line.text)).then(async crossed => {
+        log.info('group.crossing_check', { instanceId, sequence, lines: reply.lines.length, crossed: crossed?.length ?? null })
+        if (!crossed?.length) return
+        // By text, not position: stored lines are timed and split, and needn't line up with the reply's.
+        const gone = new Set(crossed.map(index => reply.lines[index]!.text))
+        await mongoColl.events().updateOne({ _id: event._id }, { $set: {
+          'data.lines': (event.data.lines || []).filter(line => !gone.has(line.text)), 'data.crossed_lines': crossed.length,
+          'data.ai_response': reply.lines.filter(line => !gone.has(line.text)).map(line => `${line.name}: ${line.text}`).join('\n'),
+        } })
+      }).catch(error => log.warn('group.crossing_check_failed', { instanceId, sequence, error: String(error) }))
       deps.onBackground?.(work)
     }
     return { eventId: idString(event._id), sequence }

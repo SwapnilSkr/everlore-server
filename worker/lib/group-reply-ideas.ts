@@ -22,7 +22,7 @@ const GROUP_IDEA_MESSAGE_CHARS = 500
 export const GROUP_IDEAS_PROMPT = `You write what the player sends next in an online group chat. Write up to three different short messages the player could send next, in the player's own voice, as themselves, the way they really text. One to ${GROUP_IDEA_MAX_CHARS} characters each. Never write a character's message, and never start a message with a name and a colon. No numbering and no quotation marks. Say something new: never repeat a message already in the chat. Return only JSON: {"ideas":["...","..."]}`
 
 /** The player's own next words may be explicit only in a scene that already is. */
-export const GROUP_IDEAS_ADULT_RULE = `Everyone here is a consenting adult and the conversation is sexual, so the player's next message can be explicit.`
+export const GROUP_IDEAS_ADULT_RULE = `Everyone here is a consenting adult and the conversation is heated, so the player's next message can be too: wanting, teasing, suggestive, never naming body parts or spelling out sex.`
 
 export const GROUP_IDEAS_SCHEMA: object = {
   type: 'object', additionalProperties: false, required: ['ideas'],
