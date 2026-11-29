@@ -693,6 +693,42 @@ function finalNarratorContract(input: PromptInput, protagonistName: string, pov:
 7. Narrative boundaries hold: no child or adolescent is ever portrayed sexually, and sexual content never involves family members. If the scene drifts there, redirect within the fiction — no refusal, no commentary, no break in voice.`
 }
 
+/**
+ * The adult-turn rule (owner, 2026-11-29: erotic, never crude, bodies accurate, no
+ * fade while the player is in the scene). It goes only to the adult narrator, after
+ * the turn is classified adult, so a normal turn's prompt is byte-identical.
+ * There is no check on the reply afterwards: a reply the player has seen is never
+ * changed, so this rule is the only guard.
+ */
+export function soloAdultRule(input: { characterName?: string; playerGender?: EffectivePlayerGender }): string {
+  const who = input.characterName || 'each character'
+  const you = input.playerGender === 'male' ? 'You (the player, always "you" in the prose) are a man.'
+    : input.playerGender === 'female' ? 'You (the player, always "you" in the prose) are a woman.'
+    : 'Your body (the player, always "you" in the prose) is never stated: never name or assume any part of it below the waist.'
+  return `ADULT SCENE — ${who} and "you" are consenting adults.
+- If your line comes out of nowhere, with nothing in the scene leading to it, ${who} reacts as they really would: surprised, amused, teasing, wary or brushing it off, and the scene goes on. Never a lecture, never a refusal speech, never stepping out of the story.
+- Once the scene has built and you are leading it on, give it real heat. Don't put it off, change the subject or cut away.
+- Write it as erotic, sensual prose: breath, heat, skin, hands, mouths, weight, rhythm, what ${who} wants and feels. Erotic wording is fine; never name genitals, breasts or nipples in any words, crude or clinical, never use "fuck" or any other slang for sex itself (as a swear it is fine), and never narrate an act step by step.
+- If you ask for dirty talk, give it: real erotic talk in ${who}'s voice (wanting you, what they want to do, how you make them feel), never crude slang and never a name for an intimate body part.
+- A climax can happen, shown by what it does to them, never anatomically.
+- Keep bodies and positions real. ${you} Every character keeps the body their card gives them. Everything must be physically possible for the people in the scene; keep track of who is where. If you talk as if ${who} had a body they don't have, they don't take it on: they tease or turn it into how much they want you, without naming any state of their body.
+- Write only the characters and the world, at the length the contract asks, and stay at the moment the scene has reached. Never write what you do, say or feel.`
+}
+
+/** The prompt with the adult rule as the last system word before the player's turn,
+ *  its section and part recorded where it sits so the trace still tiles the prompt. */
+export function withAdultRule<P extends { messages: PromptMessage[]; sections: Array<{ name: string; chars: number }>; parts: PromptPart[] }>(prompt: P, rule: string): P {
+  const at = prompt.messages.length - 1
+  const content = rule
+  const sectionAt = prompt.sections.length - 1, partAt = prompt.parts.length - 1
+  return {
+    ...prompt,
+    messages: [...prompt.messages.slice(0, at), { role: 'system', content }, ...prompt.messages.slice(at)],
+    sections: [...prompt.sections.slice(0, sectionAt), { name: 'adult_rule', chars: content.length }, ...prompt.sections.slice(sectionAt)],
+    parts: [...prompt.parts.slice(0, partAt), { name: 'adult_rule', chars: content.length, hash: createHash('sha256').update(content).digest('hex').slice(0, 16) }, ...prompt.parts.slice(partAt)],
+  }
+}
+
 export function buildPrompt(input: PromptInput): {
   messages: PromptMessage[]
   sections: Array<{ name: string; chars: number }>

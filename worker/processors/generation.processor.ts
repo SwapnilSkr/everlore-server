@@ -22,7 +22,7 @@ import {
   type ChoiceHedgeRoute,
   type TailModelCallStage,
 } from '../../src/models/generation-log.model'
-import { buildPrompt } from '../../src/utils/prompt-builder'
+import { buildPrompt, soloAdultRule, withAdultRule } from '../../src/utils/prompt-builder'
 import { storyPlayerGender } from '../../src/models/player-gender'
 import { lengthMaxTokens } from '../../src/utils/narrative-styles'
 import { NSFW_MODE } from '../../src/utils/chat-modes'
@@ -1227,6 +1227,10 @@ ${
     pickup_to_routing_ms: routingDecidedAt - jobStartedAt,
   }
   const isNsfwTurn = sceneClassification === 'nsfw'
+  // Only the adult narrator gets the adult rule, so a normal turn's prompt is unchanged.
+  const narrationPrompt = isNsfwTurn
+    ? withAdultRule(prompt, soloAdultRule({ characterName: session.is_sentient ? protagonistCard?.canonical_name : undefined, playerGender: turnPlayerGender }))
+    : prompt
   let modelId = isNsfwTurn
     ? session.model_preferences?.narration_nsfw || AI_MODELS.narrationNsfw
     : session.model_preferences?.narration_sfw || AI_MODELS.narrationSfw
@@ -1239,9 +1243,9 @@ ${
       {
         model: modelId,
         purpose: 'narration',
-        messages: prompt.messages,
-        promptSections: prompt.sections,
-        promptParts: prompt.parts,
+        messages: narrationPrompt.messages,
+        promptSections: narrationPrompt.sections,
+        promptParts: narrationPrompt.parts,
         temperature: narrationTemperature(modelId),
         maxTokens: lengthMaxTokens(session.message_length),
         sessionId: instanceId,
@@ -3655,7 +3659,7 @@ ${
       model_used: modelId,
       ...(modelId !== requestedModelId ? { requested_model: requestedModelId } : {}),
       ...(fallbackAttempts.length ? { fallback_attempts: fallbackAttempts } : {}),
-      tokens_in: countTokens(JSON.stringify(prompt.messages)),
+      tokens_in: countTokens(JSON.stringify(narrationPrompt.messages)),
       tokens_out: countTokens(parsed.narrative),
       prose_hygiene_issues: proseHygieneIssues,
       codex_projection_status: 'pending' as const,

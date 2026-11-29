@@ -17,12 +17,12 @@ const optionalEnvVars = {
   PINECONE_INDEX: 'nexus-memories',
   // Narration models — swap freely for A/B (narration is prose-only, no JSON/tools needed).
   NARRATION_SFW_MODEL: 'deepseek/deepseek-v4.1-flash-1017',
-  NARRATION_NSFW_MODEL: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
+  NARRATION_NSFW_MODEL: 'nousresearch/hermes-4-405b',
   // Comma-separated fallbacks used only after a pre-stream provider 429. Keep
   // the NSFW list to models suitable for mature narration; it must never fall
   // back into a SFW provider simply because capacity is tight.
   NARRATION_SFW_FALLBACK_MODELS: 'mistralai/mistral-small-3.2-24b-instruct,meta-llama/llama-3.1-70b-instruct,mistralai/mistral-nemo',
-  NARRATION_NSFW_FALLBACK_MODELS: 'sao10k/l3.1-euryale-70b,meta-llama/llama-4-maverick,thedrummer/skyfall-36b-v2,thedrummer/unslopnemo-12b',
+  NARRATION_NSFW_FALLBACK_MODELS: 'sao10k/l3.1-euryale-70b,cognitivecomputations/dolphin-mistral-24b-venice-edition,meta-llama/llama-4-maverick',
   /** Comma-separated reply languages that are on. Empty (the default) turns the
    *  whole feature off: no language is stored, no detector runs, the prompt is
    *  unchanged. `reply-language.ts` is the only reader of these codes. */

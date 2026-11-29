@@ -1,5 +1,6 @@
 import { narrationTemperature } from '../src/ai/narration-profile'
-import { buildPrompt } from '../src/utils/prompt-builder'
+import { buildPrompt, soloAdultRule, withAdultRule } from '../src/utils/prompt-builder'
+import { env } from '../src/config/env'
 import {
   detectRelationshipInitialization,
   relationshipBaseline,
@@ -133,6 +134,29 @@ check('llama profile is conservative', narrationTemperature('meta-llama/llama-3.
 check('cydonia profile preserves controlled variety', narrationTemperature('thedrummer/cydonia-24b-v4.1') === 0.62)
 check('group adult writer keeps the measured temperature', narrationTemperature('sao10k/l3.1-euryale-70b') === 0.62)
 check('adult narrators keep the 0.62 they were chosen at', narrationTemperature('cognitivecomputations/dolphin-mistral-24b-venice-edition') === 0.62 && narrationTemperature('thedrummer/skyfall-36b-v2') === 0.62 && narrationTemperature('meta-llama/llama-4-maverick') === 0.62)
+// The solo adult narrator (blind test, 2026-11-29): Hermes 4 405B at the temperature it was
+// tested at, fallbacks on other hosts, and the adult rule only on an adult turn.
+check('solo adult narrator is the blind-test winner at its tested temperature', env.NARRATION_NSFW_MODEL === 'nousresearch/hermes-4-405b' && narrationTemperature('nousresearch/hermes-4-405b') === 0.68)
+check('solo adult fallbacks avoid the rate-limited host and the crude model', env.NARRATION_NSFW_FALLBACK_MODELS[0] === 'sao10k/l3.1-euryale-70b'
+  && !env.NARRATION_NSFW_FALLBACK_MODELS.some((model) => model.startsWith('thedrummer/')))
+{
+  const plain = buildPrompt({ seedPrompt: 'A romance in Paris.', isSentient: true, worldState: {}, activeFlags: {}, globalLore: '', retrievedLore: [], retrievedMemories: [],
+    sceneSummary: null, recentEvents: [], userMessage: 'I kiss her.', maxTokens: 7000, proseOnly: true, playerGender: 'unknown' })
+  const rule = soloAdultRule({ characterName: 'Elira', playerGender: 'unknown' })
+  const adult = withAdultRule(plain, rule)
+  const text = (p: { messages: Array<{ content: string }> }) => p.messages.map((m) => m.content).join('')
+  check('adult rule sits just before the player turn', adult.messages.length === plain.messages.length + 1 && adult.messages.at(-2)!.content === rule
+    && adult.messages.at(-2)!.role === 'system' && adult.messages.at(-1)!.content === plain.messages.at(-1)!.content)
+  check('adult rule keeps the trace tiling the prompt', adult.parts.reduce((n, part) => n + part.chars, 0) === text(adult).length
+    && adult.sections.reduce((n, section) => n + section.chars, 0) === adult.parts.reduce((n, part) => n + part.chars, 0) - (plain.parts.reduce((n, part) => n + part.chars, 0) - plain.sections.reduce((n, section) => n + section.chars, 0))
+    && adult.parts.at(-2)!.name === 'adult_rule' && adult.parts.at(-1)!.name === plain.parts.at(-1)!.name)
+  check('adult rule leaves the normal prompt untouched', !text(plain).includes('ADULT SCENE') && text(adult).replace(rule, '') === text(plain))
+  check('adult rule bars crude words, sexual fuck and anatomy but keeps erotica and the swear', rule.includes('never use "fuck" or any other slang for sex itself (as a swear it is fine)')
+    && rule.includes('never name genitals, breasts or nipples') && rule.includes('Erotic wording is fine') && rule.includes('never a lecture'.replace('never', 'Never')))
+  check('adult rule never assumes an unstated body and keeps each character\'s own', rule.includes('never name or assume any part of it below the waist') && rule.includes('Every character keeps the body their card gives them')
+    && soloAdultRule({ playerGender: 'female' }).includes('are a woman.') && soloAdultRule({ playerGender: 'male' }).includes('are a man.'))
+  check('adult rule does not fade while the player leads', rule.includes("Don't put it off, change the subject or cut away"))
+}
 const closeFriend = relationshipInitializationFromEvidence(
   { kind: 'close_friend', evidence: 'my close friend' },
   'Haise says, "This is my close friend, Otto."',

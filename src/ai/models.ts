@@ -16,11 +16,10 @@ import { env } from '../config/env'
  *  PURPOSE              MODEL (default)              STREAMED?  PROVIDER   ENV OVERRIDE
  *  ───────────────────────────────────────────────────────────────────────────────────
  *  narrationSfw         deepseek/deepseek-v4.1-flash-1017 yes    OpenRouter NARRATION_SFW_MODEL
- *  narrationNsfw        cognitivecomputations/dolphin-mistral-24b-venice-edition yes OpenRouter NARRATION_NSFW_MODEL
+ *  narrationNsfw        nousresearch/hermes-4-405b yes OpenRouter NARRATION_NSFW_MODEL (blind test 2026-11-29)
  *  metadata             gpt-4o-mini                  no         OpenRouter MODEL_METADATA
  *  choices              deepseek/deepseek-v4.1-flash-1017 no     OpenRouter MODEL_CHOICES
  *  deathsDecision       openai/gpt-6-luna-decisions  —          OpenRouter MODEL_DEATHS_DECISION (decisions endpoint; backup typesafe/jev-1.14, MODEL_DEATHS_DECISION_BACKUP)
- *  heatCheck            openai/gpt-6-luna-decisions  —          OpenRouter MODEL_HEAT_CHECK (decisions endpoint; after-reply group crossing check)
  *  memoryCuration       gpt-4o-mini                  no         OpenRouter MODEL_MEMORY_CURATION
  *  sceneSummary         gpt-4o-mini                  no         OpenRouter MODEL_SCENE_SUMMARY
  *  codexExtraction      gpt-4o-mini                  no         OpenRouter MODEL_CODEX_EXTRACTION
@@ -71,7 +70,6 @@ export const AI_MODELS = {
   /** The backup when the first answer is slow or fails: fastest, and 0 false. */
   deathsDecisionBackup: process.env.MODEL_DEATHS_DECISION_BACKUP || 'typesafe/jev-1.14',
   /** After-reply check on adult group lines: does a line name anatomy or describe the act? */
-  heatCheck: process.env.MODEL_HEAT_CHECK || 'openai/gpt-6-luna-decisions',
 
   /** Extracts long-term memories from a completed turn. */
   memoryCuration: process.env.MODEL_MEMORY_CURATION || 'gpt-4o-mini',
