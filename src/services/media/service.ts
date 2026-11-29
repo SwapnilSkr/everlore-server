@@ -20,6 +20,7 @@ import { matureVoiceAllowed, utcMediaDay } from './policy'
 import { detectSpokenLines } from './detection'
 import { duplicateKey, releaseMedia, reserveMedia, settleMedia } from './usage'
 import { mp3DurationMs } from './audio'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../../utils/adult-consent'
 
 export type VoiceReply = { status: 'ready'; url: string; duration_ms: number } | { status: 'queued'; media_id: string }
 export const mediaEffects = {
@@ -77,10 +78,10 @@ export async function requestVoice(playerId: string, instanceId: string, eventId
   const [event, template, user] = await Promise.all([
     mongoColl.events().findOne({ _id: eid, instance_id: iid, player_id: pid }),
     mongoColl.worldTemplates().findOne({ _id: instance.template_id }),
-    mongoColl.users().findOne({ _id: pid }, { projection: { 'preferences.nsfw_enabled': 1 } }),
+    mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION }),
   ])
   if (!event || !template) throw new HttpError(404, 'That moment could not be found.')
-  if (!matureVoiceAllowed(event.nsfw_intent, user?.preferences?.nsfw_enabled === true)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+  if (!matureVoiceAllowed(event.nsfw_intent, adultAllowed(user))) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
   if (!/^l\d+$/u.test(lineId)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
   if (!detectSpokenLines(event.data.ai_response, event.data.player_spoken_input ?? event.data.player_input).some((l) => l.line_id === lineId)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
   const lines = await attributeEvent(event, template.is_sentient, instance.persona_snapshot?.name)
@@ -142,9 +143,9 @@ async function liveVoice(asset: MediaAssetDoc): Promise<boolean> {
   const [instance, event, user] = await Promise.all([
     mongoColl.worldInstances().findOne({ _id: asset.instance_id, player_id: asset.player_id }),
     mongoColl.events().findOne({ _id: asset.event_id, instance_id: asset.instance_id, player_id: asset.player_id, 'data.media_revision': asset.revision }),
-    mongoColl.users().findOne({ _id: asset.player_id }, { projection: { 'preferences.nsfw_enabled': 1 } }),
+    mongoColl.users().findOne({ _id: asset.player_id }, { projection: ADULT_CONSENT_PROJECTION }),
   ])
-  return !!instance && !!event && mediaRevision(event.data.ai_response, event.data.player_input) === asset.revision && matureVoiceAllowed(event.nsfw_intent, user?.preferences?.nsfw_enabled === true)
+  return !!instance && !!event && mediaRevision(event.data.ai_response, event.data.player_input) === asset.revision && matureVoiceAllowed(event.nsfw_intent, adultAllowed(user))
 }
 export interface MediaFailure {
   stage: string
@@ -168,7 +169,7 @@ export async function failMedia(asset: MediaAssetDoc, cause: MediaFailure): Prom
   const [instance, event, player] = await Promise.all([
     mongoColl.worldInstances().findOne({ _id: asset.instance_id }),
     asset.event_id ? mongoColl.events().findOne({ _id: asset.event_id }) : null,
-    mongoColl.users().findOne({ _id: asset.player_id }, { projection: { 'preferences.nsfw_enabled': 1 } }),
+    mongoColl.users().findOne({ _id: asset.player_id }, { projection: ADULT_CONSENT_PROJECTION }),
   ])
   if (!instance || (asset.event_id && !event) || !player) {
     const current = await mongoColl.mediaAssets().findOne({ _id: asset._id })

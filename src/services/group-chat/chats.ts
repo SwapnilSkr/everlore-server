@@ -6,6 +6,7 @@ import type { WorldTemplateDoc } from '../../models/world-template.model'
 import { idString, parseObjectId } from '../../utils/mongo-id'
 import { groupFaces, groupPendingFrom } from './public'
 import { refreshGroupTimezone } from './ideas'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../../utils/adult-consent'
 
 /** The Chats list reads a small window of the room and the direct threads'
  *  messages, so one row never costs a whole room history. */
@@ -174,8 +175,8 @@ const users = () => mongoColl.users()
 /** The player's mature toggle, read once per request. A missing preference
  *  counts as off, the same test the actions list uses. */
 export async function groupAdultAllowed(playerId: ObjectId): Promise<boolean> {
-  const player = await users().findOne({ _id: playerId }, { projection: { 'preferences.nsfw_enabled': 1 } })
-  return player?.preferences?.nsfw_enabled === true
+  const player = await users().findOne({ _id: playerId }, { projection: ADULT_CONSENT_PROJECTION })
+  return adultAllowed(player)
 }
 
 /** One request builds the whole Chats tab: the player's group saves, newest

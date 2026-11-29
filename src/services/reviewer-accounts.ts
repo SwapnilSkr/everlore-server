@@ -139,6 +139,8 @@ export function reviewerSweepUpdate(now: Date, reviewPhone = env.REVIEW_DEMO_PHO
         ? { $cond: [{ $regexMatch: { input: { $ifNull: ['$phone', ''] }, regex: pattern } }, 'review_phone', 'number_name'] }
         : 'number_name',
       reviewer_at: { $ifNull: ['$reviewer_at', now] },
+      // A review account never gets adult content.
+      'preferences.nsfw_enabled': false,
     },
   }]
 }
@@ -409,11 +411,18 @@ export function accountScopeMatch(filter: AccountFilter): Record<string, unknown
   return filter.only ? { $or: clauses } : { $nor: clauses }
 }
 
+/** A review account whose adult toggle is still stored as on. */
+export const REVIEWER_ADULT_ON = { reviewer: true, 'preferences.nsfw_enabled': true } as const
+
 export const reviewerAccounts = {
   /** Flag every matching account that is not flagged yet; returns how many. */
   async sweep(): Promise<number> {
     const result = await mongoColl.users().updateMany(reviewerSweepFilter(), reviewerSweepUpdate(new Date()))
     if (result.modifiedCount > 0) resetReviewerScopeCache()
+    // Accounts flagged before review accounts lost adult content (2026-11-29)
+    // kept their toggle on. Reads already ignore it (`adultAllowed`); this
+    // keeps the stored value honest. Not counted: nothing new was flagged.
+    await mongoColl.users().updateMany(REVIEWER_ADULT_ON, { $set: { 'preferences.nsfw_enabled': false } })
     return result.modifiedCount
   },
 

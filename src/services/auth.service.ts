@@ -196,9 +196,10 @@ export const authService = {
     const reviewer_at = new Date()
     await users().updateOne(
       { _id: user._id, reviewer: { $ne: true } },
-      { $set: { reviewer: true, reviewer_reason: 'review_phone', reviewer_at } },
+      // A review account never gets adult content: the toggle goes off with the flag.
+      { $set: { reviewer: true, reviewer_reason: 'review_phone', reviewer_at, 'preferences.nsfw_enabled': false } },
     )
-    return { ...user, reviewer: true, reviewer_reason: 'review_phone', reviewer_at }
+    return { ...user, reviewer: true, reviewer_reason: 'review_phone', reviewer_at, preferences: { ...user.preferences, nsfw_enabled: false } }
   },
 
   async getUserById(userId: string): Promise<UserDoc> {
@@ -266,6 +267,9 @@ export const authService = {
       updateFields.reviewer_reason = 'number_name'
       updateFields.reviewer_at = new Date()
     }
+    // A review account's adult toggle stays off, whatever the app sends. The
+    // reads check the flag too (`adultAllowed`); this keeps the stored value honest.
+    if (user.reviewer === true || updateFields.reviewer === true) updateFields['preferences.nsfw_enabled'] = false
 
     await users().updateOne({ _id: parseObjectId(userId) }, { $set: updateFields })
   },

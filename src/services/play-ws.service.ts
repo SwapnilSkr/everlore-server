@@ -17,6 +17,7 @@ import { instanceService } from './instance.service'
 import { mongoColl } from '../config/mongo'
 import { parseObjectId } from '../utils/mongo-id'
 import { NSFW_MODE } from '../utils/chat-modes'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../utils/adult-consent'
 
 /** Underlying Bun socket — stable identity; Elysia passes a new `ElysiaWS` wrapper per event. */
 type RawWs = { send: (data: string) => void }
@@ -533,9 +534,9 @@ export const playWsService = {
           if (session.kind === 'group' || !session.is_nsfw_capable || session.mode === NSFW_MODE) return
           const player = await mongoColl.users().findOne(
             { _id: parseObjectId(user.id) },
-            { projection: { 'preferences.nsfw_enabled': 1 } },
+            { projection: ADULT_CONSENT_PROJECTION },
           )
-          if (player?.preferences?.nsfw_enabled !== true) return
+          if (!adultAllowed(player)) return
           // Imported here so a socket service the pure audits load without the
           // worker's model stack does not pull it in for every frame.
           const { cacheIntent, intentCacheKey, judgeSexualIntent } = await import('../../worker/lib/intent-router')

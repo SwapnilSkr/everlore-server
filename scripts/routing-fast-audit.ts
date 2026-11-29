@@ -237,7 +237,8 @@ const cases: Record<string, () => void | Promise<void>> = {
     for (const gate of [
       /instanceService\.loadSession\(instanceId, user\.id\)/,
       /session\.kind === 'group' \|\| !session\.is_nsfw_capable \|\| session\.mode === NSFW_MODE\) return/,
-      /nsfw_enabled !== true\) return/,
+      // The toggle is read through adultAllowed, which also refuses review accounts.
+      /if \(!adultAllowed\(player\)\) return/,
     ]) {
       const at = block.search(gate)
       assert.ok(at > 0 && at < judged, `gate ${gate} must run before the judge`)
@@ -297,7 +298,7 @@ const bites: Bite[] = [
     to: 'const momentum = 0' },
   { case: 'draftSource', file: 'service', from: "const rl = await rateLimit(user.id, 'draft')",
     to: "ws.send(JSON.stringify({ type: 'pong' }))\n        const rl = await rateLimit(user.id, 'draft')" },
-  { case: 'draftGate', file: 'service', from: "if (player?.preferences?.nsfw_enabled !== true) return",
+  { case: 'draftGate', file: 'service', from: "if (!adultAllowed(player)) return",
     to: "void player" },
   { case: 'judgeSwitchOff', file: 'router', from: "if (config.switch !== 'on') return undefined", to: '' },
   { case: 'envDefault', file: 'env', from: "NSFW_SAME_TURN_ROUTER_NON_EN_WAIT_MS: '0'",

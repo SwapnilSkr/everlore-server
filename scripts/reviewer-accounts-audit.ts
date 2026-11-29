@@ -48,6 +48,7 @@ import {
   reviewerSweepFilter,
 } from '../src/services/reviewer-accounts'
 import { maskPhone, parseFlagArgs, planFlags } from './flag-reviewers'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../src/utils/adult-consent'
 
 type Doc = Record<string, any>
 
@@ -552,6 +553,55 @@ try {
     assert.equal(rows('users')[1].reviewer, true)
     assert.equal(rows('users')[1].reviewer_reason, 'number_name')
     assert(rows('users')[1].reviewer_at instanceof Date)
+  })
+
+  // ── Review accounts never get adult content (owner, 2026-11-29) ─────────────
+  await check('a review account cannot switch adult content on', async () => {
+    const flagged = user({ reviewer: true, reviewer_reason: 'number_name', age_confirmed_at: new Date() })
+    await authService.updatePreferences(flagged._id.toHexString(), { nsfw_enabled: true })
+    const stored = rows('users').find((row) => row._id.equals(flagged._id))!
+    assert.equal((stored.preferences as Doc)['nsfw_enabled'] ?? (stored as Doc)['preferences.nsfw_enabled'], false)
+    const plain = user({ age_confirmed_at: new Date() })
+    await authService.updatePreferences(plain._id.toHexString(), { nsfw_enabled: true })
+    const normal = rows('users').find((row) => row._id.equals(plain._id))!
+    assert.equal((normal.preferences as Doc)['nsfw_enabled'] ?? (normal as Doc)['preferences.nsfw_enabled'], true, 'a player still can')
+  })
+
+  await check('typing the review number as a name switches adult content off', async () => {
+    const adult = user({ age_confirmed_at: new Date(), preferences: { ...defaultPreferences(), nsfw_enabled: true } })
+    await authService.updatePreferences(adult._id.toHexString(), { player_name: '(202) 555 0142' })
+    const stored = rows('users').find((row) => row._id.equals(adult._id))!
+    assert.equal(stored.reviewer, true)
+    assert.equal((stored.preferences as Doc)['nsfw_enabled'] ?? (stored as Doc)['preferences.nsfw_enabled'], false)
+  })
+
+  await check('signing in with the review phone switches adult content off', async () => {
+    env.REVIEW_DEMO_PHONE = REAL_PHONE
+    const adult = user({ phone: '+1 202-555-0142', preferences: { ...defaultPreferences(), nsfw_enabled: true } })
+    const returned = await authService.flagReviewPhone(adult as never, '+1 202-555-0142')
+    const stored = rows('users').find((row) => row._id.equals(adult._id))!
+    assert.equal(stored.reviewer, true)
+    assert.equal((stored.preferences as Doc)['nsfw_enabled'] ?? (stored as Doc)['preferences.nsfw_enabled'], false, 'stored')
+    assert.equal(returned.preferences.nsfw_enabled, false, 'the session it returns')
+    env.REVIEW_DEMO_PHONE = ''
+  })
+
+  await check('the sweep switches adult content off for flagged accounts', async () => {
+    reset()
+    const oldFlag = user({ reviewer: true, reviewer_reason: 'number_name', preferences: { ...defaultPreferences(), nsfw_enabled: true } })
+    const player = user({ preferences: { ...defaultPreferences(), player_name: 'Mira', nsfw_enabled: true } })
+    await reviewerAccounts.sweep()
+    const byId = (id: ObjectId) => rows('users').find((row) => row._id.equals(id))!
+    assert.equal((byId(oldFlag._id).preferences as Doc).nsfw_enabled, false)
+    assert.equal((byId(player._id).preferences as Doc).nsfw_enabled, true, 'a player keeps theirs')
+  })
+
+  await check('adultAllowed: the toggle alone, never for a review account', () => {
+    assert.equal(adultAllowed({ preferences: { nsfw_enabled: true } }), true)
+    assert.equal(adultAllowed({ reviewer: true, preferences: { nsfw_enabled: true } }), false)
+    assert.equal(adultAllowed({ preferences: { nsfw_enabled: false } }), false)
+    assert.equal(adultAllowed(null), false)
+    assert.deepEqual(Object.keys(ADULT_CONSENT_PROJECTION).sort(), ['preferences.nsfw_enabled', 'reviewer'])
   })
 
   await check('a later normal rename keeps the flag and its first date', async () => {

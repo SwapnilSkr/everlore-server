@@ -21,6 +21,7 @@ import { describeSelfie, checkImage, moderateDescription } from './safety'
 import { duplicateKey, releaseMedia, reserveMedia, settleMedia } from './usage'
 import { failMedia, mediaEffects } from './service'
 import { providerReason, unseeMedia, UnseenError, visualEffects } from './visual'
+import { adultAllowed } from '../../utils/adult-consent'
 
 const notFound = () => new HttpError(404, 'That moment could not be found.')
 export type SelfieReply = { status: 'ready'; media_id: string; url: string } | { status: 'queued'; media_id: string }
@@ -237,14 +238,14 @@ export async function processSelfie(mediaId: string): Promise<void> {
     const line = event.data.lines!.find(line => groupLineId(line) === asset.line_id)!
     const ctx = await context(String(asset.player_id), String(asset.instance_id), String(asset.event_id), line)
     const user = await mongoColl.users().findOne({ _id: asset.player_id })
-    const mature = user?.preferences?.nsfw_enabled === true && ctx.template.is_nsfw_capable === true
+    const mature = adultAllowed(user) && ctx.template.is_nsfw_capable === true
     const mayDeliver = async () => {
       const [currentUser, currentTemplate] = await Promise.all([
         mongoColl.users().findOne({ _id: asset.player_id }),
         mongoColl.worldTemplates().findOne({ _id: ctx.template._id }),
       ])
       return !!currentUser && currentTemplate?.kind === 'group' &&
-        (!mature || (currentUser.preferences?.nsfw_enabled === true && currentTemplate.is_nsfw_capable === true)) && !!await liveSelfie(asset)
+        (!mature || (adultAllowed(currentUser) && currentTemplate.is_nsfw_capable === true)) && !!await liveSelfie(asset)
     }
     await storeSelfieState(asset, 'processing')
     const holder = await resolvePortraitHolder(ctx.instance, ctx.card, { isSentient: false })

@@ -2,6 +2,7 @@ import { mongoColl } from '../../config/mongo'
 import { HttpError } from '../../utils/http-error'
 import { parseObjectId } from '../../utils/mongo-id'
 import type { NamedLine } from './types'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../../utils/adult-consent'
 
 export const GROUP_ACTION_RULE = "Only what the player did is fact. If an action claims what someone else did, said or felt, that person decides for themselves. Each speaker replies as a reaction to what the player did."
 
@@ -38,11 +39,11 @@ export async function listGroupActions(instanceId: string, playerId: string, que
   if ((before !== undefined && (!Number.isSafeInteger(before) || before < 1)) || !Number.isInteger(limit) || limit < 1 || limit > 50) {
     throw new HttpError(400, 'Choose a valid page and between 1 and 50 actions.')
   }
-  const player = await mongoColl.users().findOne({ _id: instance.player_id }, { projection: { 'preferences.nsfw_enabled': 1 } })
+  const player = await mongoColl.users().findOne({ _id: instance.player_id }, { projection: ADULT_CONSENT_PROJECTION })
   const events = await mongoColl.events().find({ instance_id: instance._id, player_id: instance.player_id,
     'data.player_action': true, 'data.dm_with': { $exists: false },
     ...(before === undefined ? {} : { sequence: { $lt: before } }),
-    ...(player?.preferences?.nsfw_enabled === true ? {} : { type: { $ne: 'intimate' } }),
+    ...(adultAllowed(player) ? {} : { type: { $ne: 'intimate' } }),
   }).sort({ sequence: -1 }).limit(limit + 1).toArray()
   const page = events.slice(0, limit)
   return { actions: page.map(event => ({ eventId: String(event._id), sequence: event.sequence, text: event.data.player_input, at: event.created_at })),

@@ -10,6 +10,7 @@ import type { WorldInstanceDoc } from '../../models/world-instance.model'
 import { groupEventsLive, withGroupMemoryLease, type GroupMemoryBatch } from './memory'
 import { loadGroupMembers } from './instance'
 import type { GroupMember } from './types'
+import { adultAllowed } from '../../utils/adult-consent'
 
 const meters = ['trust', 'affection', 'fear', 'rivalry'] as const
 const bondStore = () => mongoColl.groupBondChanges()
@@ -140,7 +141,7 @@ export async function getGroupBonds(instanceId: string, playerId: string) {
   return Promise.all((await loadGroupMembers(instance)).map(async member => ({
     characterId: member.id, name: member.name, meters: member.relationship,
     moments: (await bondStore().find({ instance_id: instance._id, character_id: new ObjectId(member.id), reason: 'chat',
-      ...(player?.preferences?.nsfw_enabled === true ? {} : { adult: false }) }).sort({ created_at: -1, _id: -1 }).limit(5).toArray())
+      ...(adultAllowed(player) ? {} : { adult: false }) }).sort({ created_at: -1, _id: -1 }).limit(5).toArray())
       .map(row => ({ deltas: row.deltas, evidence: row.evidence, created_at: row.created_at })),
   })))
 }

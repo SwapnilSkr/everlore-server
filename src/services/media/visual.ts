@@ -35,6 +35,7 @@ import type { PersonaDoc } from '../../models/persona.model'
 import { PAINTED_STYLE_KEY, resolveMediaStyle, templateMediaStyle } from '../image.service'
 import { recordFilmReady } from '../notifications.service'
 import { encodeGeneratedStill } from '../../utils/image-encoding'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../../utils/adult-consent'
 
 export type QueuedReply = { status: 'ready'; url: string; duration_ms?: number } | { status: 'queued'; media_id: string }
 
@@ -437,7 +438,7 @@ async function loadContext(playerId: string, instanceId: string, eventId?: strin
   if (!instance) throw new HttpError(404, 'That story could not be found.')
   const [template, user] = await Promise.all([
     mongoColl.worldTemplates().findOne({ _id: instance.template_id }),
-    mongoColl.users().findOne({ _id: pid }, { projection: { 'preferences.nsfw_enabled': 1 } }),
+    mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION }),
   ])
   if (!template) throw new HttpError(404, 'That moment could not be found.')
   let event: WorldEventDoc | null = null
@@ -1198,7 +1199,7 @@ export async function ensureVoiceReady(
   playerId: string, instanceId: string, eventId: string, lineId: string,
 ): Promise<VoiceClip> {
   const { pid, iid, instance, template, user, event } = await loadContext(playerId, instanceId, eventId)
-  if (!matureVoiceAllowed(event!.nsfw_intent, user?.preferences?.nsfw_enabled === true)) {
+  if (!matureVoiceAllowed(event!.nsfw_intent, adultAllowed(user))) {
     throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
   }
   const lines = await attributeEvent(event!, template.is_sentient, instance.persona_snapshot?.name)
@@ -1242,7 +1243,7 @@ export async function requestVideo(playerId: string, instanceId: string, eventId
   await requireIdentity(playerId)
   if (!mediaEnabled('video')) throw new HttpError(404, 'That moment could not be found.')
   const { pid, iid, instance, template, user, event } = await loadContext(playerId, instanceId, eventId)
-  if (!matureVoiceAllowed(event!.nsfw_intent, user?.preferences?.nsfw_enabled === true)) {
+  if (!matureVoiceAllowed(event!.nsfw_intent, adultAllowed(user))) {
     throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
   }
   if (!/^l\d+$/u.test(lineId)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })

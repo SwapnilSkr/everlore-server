@@ -4,6 +4,7 @@
  */
 const PURE_AUDITS = [
   'audit:reviewers',
+  'audit:reviewer-adult',
   'audit:group-chat',
   'audit:notifications',
   'audit:media',

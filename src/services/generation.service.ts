@@ -21,6 +21,7 @@ import { publicMediaEvent, withTurnMedia } from './media/events'
 import { screenPlayerInput } from '../utils/input-guard'
 import { screenPlayerInputIn } from '../utils/input-guard-languages'
 import { HttpError } from '../utils/http-error'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../utils/adult-consent'
 
 const users = () => mongoColl.users()
 const worldInstances = () => mongoColl.worldInstances()
@@ -77,9 +78,9 @@ export const generationService = {
     // user toggling the preference takes effect on their very next turn.
     const player = await users().findOne(
       { _id: parseObjectId(playerId) },
-      { projection: { 'preferences.nsfw_enabled': 1 } },
+      { projection: ADULT_CONSENT_PROJECTION },
     )
-    const userNsfwEnabled = player?.preferences?.nsfw_enabled === true
+    const userNsfwEnabled = adultAllowed(player)
 
     // Context assembly (recent turns, summary, retrieval, codex selection +
     // pinning) happens in the WORKER via the context-packet builder, AFTER

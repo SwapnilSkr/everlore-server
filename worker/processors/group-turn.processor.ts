@@ -34,6 +34,7 @@ import { writeGroupReply, GROUP_WRITER_TIMEOUT_MS, groupWriterHostFailed } from 
 import type { GroupLine, GroupOrigin, NamedLine } from '../../src/services/group-chat/types'
 import type { WorldEventDoc } from '../../src/models/world-event.model'
 import { log } from '../../src/utils/logger'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../../src/utils/adult-consent'
 
 export interface GroupTurnJob {
   instanceId: string; playerId: string; userMessage: string
@@ -108,7 +109,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     $or: [{ character_id: { $in: namedMembers.map(member => parseObjectId(member.id)) } },
       { name_normalized: { $in: namedMembers.map(member => normalizeEntityName(member.name)) } }, { type: 'player' }],
   }).toArray()
-  const enabled = player.preferences?.nsfw_enabled === true
+  const enabled = adultAllowed(player)
   // No same-turn intent request for autonomy: only recent scene scoring applies.
   const router = startIntentRouter({ capable: origin === 'player' && template.is_nsfw_capable, enabled,
     mode: instance.mode, text: origin === 'player' ? userMessage : '' })
@@ -126,9 +127,9 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     const summaries = await groupWriterSummaries(iid, summaryCandidates, directWith)
     if (origin === 'player' && template.is_nsfw_capable && enabled) await router.wait(2000)
     // Re-read consent immediately before the first narrator, after retrieval.
-    const fresh = await mongoColl.users().findOne({ _id: pid }, { projection: { 'preferences.nsfw_enabled': 1 } })
+    const fresh = await mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION })
     const route = decideIntentRoute({ router, capable: template.is_nsfw_capable,
-      enabled: fresh?.preferences?.nsfw_enabled === true, mode: instance.mode,
+      enabled: adultAllowed(fresh), mode: instance.mode,
       text: origin === 'player' ? userMessage : '', recentEvents: recent })
     const routerYes = route.routerSettled && route.trace.sexual === true
     const intimate = recent.filter(event => event.type === 'intimate').slice(-2)
@@ -142,7 +143,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // reached the normal writer, which changed the subject. The router rightly calls a kiss alone
     // romance, and one adult turn is below scene momentum. An action on someone already in it
     // carries on that scene. Messages keep the momentum rule.
-    const continuesScene = origin === 'player' && job.data.kind === 'action' && template.is_nsfw_capable && fresh?.preferences?.nsfw_enabled === true
+    const continuesScene = origin === 'player' && job.data.kind === 'action' && template.is_nsfw_capable && adultAllowed(fresh)
       && recent.at(-1)?.type === 'intimate' && involved
     const carried = route.sceneClassification === 'nsfw' && !adultDowngrade || continuesScene
     const plainLine = carried && origin === 'player' && route.routerSettled && route.trace.sexual === false && userMessage.trim().endsWith('?')
@@ -216,19 +217,19 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
         let redirected = !wantsAdult
         for (let index = request.index; index < chain.length; index++) {
           // Each transport attempt is explicit: a fallback must re-read consent too.
-          const consent = await mongoColl.users().findOne({ _id: pid }, { projection: { 'preferences.nsfw_enabled': 1 } })
+          const consent = await mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION })
           const freshMembers = await loadGroupMembers(instance)
           const selected = freshMembers.filter(member => speakers.includes(member.id))
           const frightened = selected.some(member => (member.relationship?.fear ?? 0) >= 70)
           // Fear and consent are read together for every transport and content attempt.
-          const addressedPrompt = request.writer === 'adult' && adult && template.is_nsfw_capable && consent?.preferences?.nsfw_enabled === true && !frightened
+          const addressedPrompt = request.writer === 'adult' && adult && template.is_nsfw_capable && adultAllowed(consent) && !frightened
           const stillAdult = addressedPrompt && !redirected
           if (request.writer === 'adult' && !stillAdult && !redirected) { chain = normalChain; index = 0; redirected = true }
           const laterMember = sceneMembers.length > 0 && speakers[0] !== sceneMembers[0]
           if (stillAdult && laterMember && (sceneAdultAttempts.get(speakers[0]) || 0) >= 2) break
           const model = chain[index]
           const split = !!addressed
-          const consented = consent?.preferences?.nsfw_enabled === true
+          const consented = adultAllowed(consent)
           latestConsent = consented
           const memory = await groupWriterMemory({ instanceId: iid, player: config.player,
             speakers: selected.map(member => member.name), thread: directWith, enabled: consented,

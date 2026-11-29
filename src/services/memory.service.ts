@@ -57,6 +57,7 @@ import {
   validatedContainmentHint,
 } from '../../worker/lib/movement-signal'
 import { decideTravelIntent, lastPlacesFromPresence, mergePersonPlaces, mergeSceneHistoryIntoPlaces, viewpointOwnerName } from '../../worker/lib/travel-intent'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../utils/adult-consent'
 
 const events = () => mongoColl.events()
 const memories = () => mongoColl.memories()
@@ -2788,9 +2789,9 @@ export const memoryService = {
     // the one effective gender costs no extra round trip on a replay.
     const player = await users().findOne(
       { _id: pid },
-      { projection: { 'preferences.nsfw_enabled': 1, 'preferences.gender': 1 } },
+      { projection: { ...ADULT_CONSENT_PROJECTION, 'preferences.gender': 1 } },
     )
-    const userNsfwEnabled = player?.preferences?.nsfw_enabled === true
+    const userNsfwEnabled = adultAllowed(player)
     const replayPlayerGender = effectivePlayerGender(instance.persona_snapshot, player?.preferences?.gender)
 
     const parsed = parsePlayerInput(event.data.player_input || '')
