@@ -77,13 +77,20 @@ export function hasExactEvidence(evidence: string, prose: string): boolean {
 
 export const DETERMINER = new Set(['a', 'an', 'the', 'my', 'his', 'her', 'their', 'our', 'its'])
 
+// Word edges that know accented letters. `\b` treats "Í" and "é" as non-word
+// characters, so "Íker" (no edge before Í) and "José" (no edge after é) never
+// matched — every pt/es name with an accent at either end was invisible here.
+const WORD_START = '(?<![\\p{L}\\p{N}_])'
+const WORD_END = '(?![\\p{L}\\p{N}_])'
+const wholeWord = (word: string) => new RegExp(`${WORD_START}${escapeRe(word)}${WORD_END}`, 'u')
+
 export function excerptNamesPerson(name: string, evidence: string): boolean {
   const hay = comparable(evidence)
   if (!hay) return false
   const n = comparable(name)
-  if (n.length >= 2 && new RegExp(`\\b${escapeRe(n)}\\b`).test(hay)) return true
+  if (n.length >= 2 && wholeWord(n).test(hay)) return true
   const parts = n.split(/\s+/).filter((p) => p.length >= 3 && !DETERMINER.has(p))
-  return parts.some((p) => new RegExp(`\\b${escapeRe(p)}\\b`).test(hay))
+  return parts.some((p) => wholeWord(p).test(hay))
 }
 
 /**
@@ -131,7 +138,7 @@ export function excerptShowsSubjectPredicate(name: string, evidence: string): bo
   const n = comparable(name)
   if (!ev || !n) return false
   const nameRe = escapeRe(n)
-  const start = ev.match(new RegExp(`^(?:([a-z]+)\\s+)?${nameRe}\\b`))
+  const start = ev.match(new RegExp(`^(?:(\\p{L}+)\\s+)?${nameRe}${WORD_END}`, 'u'))
   if (!start) return false
   // The one optional leading token is there for a TITLE — "Queen Isolde barely
   // glances". It was swallowing subordinators too, so the relative clause

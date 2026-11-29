@@ -12,6 +12,7 @@
  * different person entirely.
  */
 import { verifyDeathCitation, findAuthoredCitation } from '../worker/lib/character-lifecycle-extractor'
+import { excerptNamesPerson } from '../worker/lib/scene-endpoint-adjudicator'
 
 let pass = 0
 let fail = 0
@@ -299,6 +300,150 @@ check(
     text: 'Deshi was still breathing when they pulled him out.',
   }),
   'Deshi was still breathing when they pulled him out.',
+)
+
+console.log('\na death sentence that says "he" points back to the nearest named person:')
+// Hand-labelled set, 2026-11-29: requiring the name in the death sentence
+// refused 7 of 8 English deaths the model had found.
+const HARLAN = '*Harlan takes the arrow meant for you. It catches him under the collarbone and he folds against the cart wheel, breath rattling once, twice, then not at all.* "Harlan!" *Wren is at his side before you can move.*'
+check(
+  'an arrow death told with "him" and "he" is recorded',
+  verifyDeathCitation({
+    name: 'Harlan',
+    evidence: 'It catches him under the collarbone and he folds against the cart wheel, breath rattling once, twice, then not at all.',
+    prose: HARLAN,
+    cast: ['Harlan', 'Wren', 'Aria'],
+  }),
+  true,
+)
+check(
+  'the antecedent may be two sentences back',
+  verifyDeathCitation({
+    name: 'Lord Vance',
+    evidence: 'He tries to stand, knocks the chair over, and is dead before he reaches the floor.',
+    prose: '*Lord Vance sets down the goblet, frowns, and presses a hand to his throat. His face goes the colour of old wax. He tries to stand, knocks the chair over, and is dead before he reaches the floor.*',
+    cast: ['Lord Vance', 'Sera', 'Tobin'],
+  }),
+  true,
+)
+check(
+  'a Portuguese death told with "ele" is recorded',
+  verifyDeathCitation({
+    name: 'Joaquim',
+    evidence: 'ele está morto na areia, os olhos abertos para o céu.',
+    prose: '*A onda leva o barco contra as pedras. Joaquim é atirado ao mar e não volta à superfície. Quando o encontram, ao amanhecer, ele está morto na areia, os olhos abertos para o céu.*',
+    cast: ['Joaquim', 'Rita'],
+  }),
+  true,
+)
+check(
+  'the "he" belongs to whoever was named last, not to this person',
+  verifyDeathCitation({
+    name: 'Harlan',
+    evidence: 'He goes still against the wheel.',
+    prose: 'Harlan shouts a warning. Wren runs for the cart. He goes still against the wheel.',
+    cast: ['Harlan', 'Wren'],
+  }),
+  false,
+)
+check(
+  'the "he" is ambiguous when the last naming sentence names two people',
+  verifyDeathCitation({
+    name: 'Harlan',
+    evidence: 'He goes still against the wheel.',
+    prose: 'Harlan and Wren reach the cart together. He goes still against the wheel.',
+    cast: ['Harlan', 'Wren'],
+  }),
+  false,
+)
+check(
+  'a protagonist named last owns the "she", not the NPC before her',
+  verifyDeathCitation({
+    name: 'Harlan',
+    evidence: 'She is dead before she reaches the floor.',
+    prose: 'Harlan raises the cup. Aria drinks first. She is dead before she reaches the floor.',
+    cast: ['Harlan', 'Aria'],
+  }),
+  false,
+)
+check(
+  'a sentence naming someone else is about them, whatever its pronouns',
+  verifyDeathCitation({
+    name: 'Harlan',
+    evidence: 'Wren lets her breath go and is gone into the night.',
+    prose: 'Harlan slumps by the fire. Wren lets her breath go and is gone into the night.',
+    cast: ['Harlan', 'Wren'],
+  }),
+  false,
+)
+check(
+  '"it" is not a person: the piling still does not kill the harbourmaster',
+  verifyDeathCitation({
+    name: 'Ollen',
+    evidence: 'The mud took it last full moon.',
+    prose: 'Ollen looked at the gap in the pilings. The mud took it last full moon.',
+    cast: ['Ollen', 'Wick'],
+  }),
+  false,
+)
+check(
+  'a "he" inside dialogue is still a claim, not a fact',
+  verifyDeathCitation({
+    name: 'Ollen',
+    evidence: 'He is dead.',
+    prose: 'Ollen walked out at dawn. Marn spat into the water. "He is dead. Has been for a week."',
+    cast: ['Ollen', 'Marn'],
+  }),
+  false,
+)
+
+console.log('\nnames with accents, and quotes with markup:')
+check(
+  'a name that starts with an accent is a name ("Íker")',
+  verifyDeathCitation({
+    name: 'Íker',
+    evidence: 'Íker y Nerea caen con él al barranco, y sus gritos se apagan antes de llegar al fondo.',
+    prose: '*El puente se parte en dos. Íker y Nerea caen con él al barranco, y sus gritos se apagan antes de llegar al fondo.*',
+    cast: ['Íker', 'Nerea', 'Sol'],
+  }),
+  true,
+)
+check(
+  'a death of a name ending in an accent is recorded ("José")',
+  verifyDeathCitation({ name: 'José', evidence: 'José cae y ya no respira.', prose: '*José cae y ya no respira.*', cast: ['José', 'Sol'] }),
+  true,
+)
+check('a name that ends with an accent is a name ("José")', excerptNamesPerson('José', 'José cae al suelo.'), true)
+check('an accented name is still a whole word ("Joséfa" is not José)', excerptNamesPerson('José', 'Joséfa cae al suelo.'), false)
+check(
+  'a quote pasted as "*...her chest stops rising.*" is found in the narration',
+  verifyDeathCitation({
+    name: 'Old Bess',
+    evidence: '*...her chest stops rising.*',
+    prose: '*The candle burns down to a stub. Somewhere past midnight Old Bess squeezes your hand, smiles at something over your shoulder, and her chest stops rising.* *Corin, asleep in the chair by the door, does not wake until dawn.*',
+    cast: ['Old Bess', 'Corin'],
+  }),
+  true,
+)
+check(
+  'the player\'s own "she" points back to the person they named',
+  findAuthoredCitation({
+    name: 'Mira',
+    evidence: 'She stops breathing in my arms.',
+    text: 'I pull Mira out of the river.\nShe stops breathing in my arms.',
+    cast: ['Mira', 'Corin'],
+  }),
+  'She stops breathing in my arms.',
+)
+check(
+  'the player\'s "she" is not this person when someone else was named last',
+  findAuthoredCitation({
+    name: 'Mira',
+    evidence: 'She stops breathing in my arms.',
+    text: 'I pull Mira out of the river.\nCorin\'s sister falls beside us.\nShe stops breathing in my arms.',
+    cast: ['Mira', 'Corin'],
+  }),
+  null,
 )
 
 console.log(`\ncharacter lifecycle audit: ${pass} passed, ${fail} failed`)

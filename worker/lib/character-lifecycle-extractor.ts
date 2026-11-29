@@ -6,6 +6,17 @@ import { excerptNamesPerson, excerptShowsSubjectPredicate, narrationOnly } from 
 import { env } from '../../src/config/env'
 import { hedgedCall } from './hedged-call'
 
+/**
+ * One quoted sentence, with the markup the model pasted around it removed:
+ * the italics asterisks narration is written in, and an ellipsis standing in
+ * for the start of the sentence it clipped ("*...her chest stops rising.*").
+ * NORMALISATION, not judgement — what is left must still be found word for
+ * word in the text.
+ */
+function cleanSpan(sentence: string): string {
+  return sentence.replace(/\*/g, '').trim().replace(/^(?:\.{3}|…)\s*/, '').replace(/\s*(?:\.{3}|…)$/, '').trim()
+}
+
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -45,6 +56,8 @@ export function findDeathCitation(params: {
   aliases?: string[]
   evidence: string
   prose: string
+  /** Every name in the save, the protagonist included; finds who a pronoun means. */
+  cast?: string[]
 }): string | null {
   const surfaces = [params.name, ...(params.aliases || [])].filter(Boolean)
   // (b) it names them, and (c) the death is PREDICATED OF THEM — they are the
@@ -90,7 +103,7 @@ export function findDeathCitation(params: {
   const appearsInNarration = (span: string) =>
     narration.includes(span) || narration.includes(span.replace(/[.!?;,]+$/, ''))
   for (const sentence of params.evidence.split(/(?<=[.!?;])\s+/)) {
-    const span = sentence.trim()
+    const span = cleanSpan(sentence)
     // …and it is NARRATION, not a line somebody spoke.
     if (!span || !appearsInNarration(span)) continue
     if (
@@ -99,6 +112,65 @@ export function findDeathCitation(params: {
       )
     )
       return span
+  }
+  return findPronounCitation({ surfaces, evidence: params.evidence, text: narration, cast: params.cast })
+}
+
+/**
+ * Third-person personal pronouns of the reply languages (en, pt, es): a closed
+ * grammatical class, like CLAUSE_SKIP, not vocabulary. `it` is left out on
+ * purpose — it is what buried a man for a mooring post ("The mud took it last
+ * full moon."). Portuguese and Spanish object clitics (o, a, lo, la, le) are
+ * left out because they are spelled like articles.
+ */
+const PERSON_PRONOUN = /(?<!\p{L})(?:he|him|his|she|her|hers|ele|ela|dele|dela|él|ella)(?!\p{L})/iu
+
+/**
+ * A sentence that says "he" instead of the name (a death from narration, the
+ * player's own lines, a revival). Narration names a person
+ * once and then pronounces them, so the sentence that kills them rarely carries
+ * the name:
+ *
+ *   "Harlan takes the arrow meant for you. It catches him under the collarbone
+ *    and he folds against the cart wheel, breath rattling once, twice, then not
+ *    at all."
+ *
+ * Requiring the name refused 7 of 8 English deaths on the hand-labelled set
+ * (2026-11-29), and prod had recorded 5 deaths ever. Such a sentence counts for
+ * this person only when it is verbatim narration, names nobody in the cast,
+ * carries a personal pronoun, and the NEAREST EARLIER narration sentence that
+ * names anyone in the cast (the protagonist included) names this person and no
+ * one else. That is the pronoun's antecedent by position — punctuation and the
+ * roster, never a list of words for dying.
+ */
+function findPronounCitation(params: {
+  surfaces: string[]
+  evidence: string
+  /** Where the sentence must be found word for word: the narration, or the player's own lines. */
+  text: string
+  cast?: string[]
+}): string | null {
+  const cast = (params.cast || []).filter(Boolean)
+  const mine = new Set(params.surfaces.map((s) => normalizeEntityName(s)))
+  const others = cast.filter((name) => !mine.has(normalizeEntityName(name)))
+  const namesAnyone = (text: string) => cast.some((name) => excerptNamesPerson(name, text))
+  for (const sentence of params.evidence.split(/(?<=[.!?;])\s+/)) {
+    let span = cleanSpan(sentence)
+    let at = span ? params.text.indexOf(span) : -1
+    if (at < 0) {
+      span = span.replace(/[.!?;,]+$/, '')
+      at = span ? params.text.indexOf(span) : -1
+    }
+    if (at < 0 || !PERSON_PRONOUN.test(span)) continue
+    if (params.surfaces.some((s) => excerptNamesPerson(s, span)) || namesAnyone(span)) continue
+    // Walk back from the sentence, nearest first; the first one naming anyone decides.
+    const before = params.text.slice(0, at).split(/(?<=[.!?…])\s+|\n+/).reverse()
+    for (const earlier of before) {
+      if (!params.surfaces.some((s) => excerptNamesPerson(s, earlier)) && !namesAnyone(earlier)) continue
+      if (params.surfaces.some((s) => excerptNamesPerson(s, earlier)) && !others.some((o) => excerptNamesPerson(o, earlier)))
+        return span
+      break
+    }
   }
   return null
 }
@@ -117,16 +189,20 @@ export function findAuthoredCitation(params: {
   aliases?: string[]
   evidence: string
   text: string
+  /** Every name in the save, the protagonist included; finds who a pronoun means. */
+  cast?: string[]
 }): string | null {
   const surfaces = [params.name, ...(params.aliases || [])].filter(Boolean)
   const haystack = String(params.text || '')
   for (const sentence of String(params.evidence || '').split(/(?<=[.!?;])\s+/)) {
-    const span = sentence.trim()
+    const span = cleanSpan(sentence)
     if (!span) continue
     if (!haystack.includes(span) && !haystack.includes(span.replace(/[.!?;,]+$/, ''))) continue
     if (surfaces.some((surface) => excerptNamesPerson(surface, span))) return span
   }
-  return null
+  // The player and a revival say "he" too ("*I catch her before she falls; she
+  // is breathing*"): the same antecedent rule as a death from narration.
+  return findPronounCitation({ surfaces, evidence: String(params.evidence || ''), text: haystack, cast: params.cast })
 }
 
 /** Boolean form, for audits and callers that only need the verdict. */
@@ -206,6 +282,8 @@ export async function extractLifecycleChanges(params: {
   const prose = String(params.prose || '').trim()
   const authored = (params.playerNarration || []).map((f) => String(f || '').trim()).filter(Boolean)
   const playerText = authored.join('\n')
+  // Everyone the save knows, the protagonist too: who a "he" can point back to.
+  const cast = params.candidates.flatMap((card) => [card.canonical_name, ...(card.aliases || [])]).filter(Boolean)
   const candidates = params.candidates
     .filter((card) => !card.is_protagonist && card.canonical_name)
     .map((card) => ({ name: card.canonical_name, aliases: card.aliases || [] }))
@@ -282,10 +360,10 @@ export async function extractLifecycleChanges(params: {
         // these are really their words and they really named this person. No
         // subject-predicate test: the player is not a witness being cross-examined,
         // they are the author.
-        cited = findAuthoredCitation({ name, aliases, evidence, text: playerText })
+        cited = findAuthoredCitation({ name, aliases, evidence, text: playerText, cast })
       } else if (state === 'alive') {
         // RULE 2, the lenient half. Bringing someone back only restores them.
-        cited = findAuthoredCitation({ name, aliases, evidence, text: narrationOnly(prose) })
+        cited = findAuthoredCitation({ name, aliases, evidence, text: narrationOnly(prose), cast })
       } else {
         // RULE 2, the strict half. A death from narration must survive the
         // full stack — verbatim, names them, and shows them as the subject.
@@ -303,7 +381,7 @@ export async function extractLifecycleChanges(params: {
         // a floor manager who had walked upstairs. `gone` is a departure and a
         // euphemism at once; no word list separates them, but which side of the
         // quotation marks it falls on is punctuation.
-        cited = findDeathCitation({ name, aliases, evidence, prose })
+        cited = findDeathCitation({ name, aliases, evidence, prose, cast })
       }
       if (!cited) {
         log.info('lifecycle.refused', { sequence: params.sequence, name, state, source, evidence: evidence.slice(0, 120) })
