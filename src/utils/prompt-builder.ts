@@ -9,7 +9,7 @@ import {
 } from './narration-tones'
 import { parsePlayerInput } from './player-input-parser'
 import { witnessOf } from './witness'
-import { replyLanguageRule, type ReplyLanguageEntry } from './reply-language'
+import { groupReplyLanguageRule, replyLanguageRule, type ReplyLanguageEntry } from './reply-language'
 import { CHOICE_TAIL_INSTRUCTION } from '../../worker/lib/choice-tail'
 import type { PersonaSnapshotDoc } from '../models/persona.model'
 import type { EffectivePlayerGender } from '../models/player-gender'
@@ -376,6 +376,44 @@ function compactPersonaLine(input: PromptInput): string {
 }
 
 /**
+ * The one player-gender line every writer gains, so solo and a group chat word
+ * the same rule from one place. A known gender means masculine or feminine
+ * wording for the player; an unknown (or non-binary) one means never assigning
+ * one — in a language with grammatical gender, no gendered pronoun, adjective,
+ * participle or noun for the player.
+ *
+ * `fields` names what the model writes when the line is about a structured field
+ * (the choice pass's `label and send`, an idea's `local` half): the same sentence
+ * in the forms shape `choiceGenderInstruction` uses, first person kept. With no
+ * `fields` it is the narrator's sentence, word for word, byte for byte.
+ */
+export function playerGenderWording(gender: EffectivePlayerGender, fields?: string): string {
+  if (fields) {
+    if (gender === 'male') return `PLAYER GENDER (canon): the player character is male; write ${fields} with masculine forms for the player, first person kept.`
+    if (gender === 'female') return `PLAYER GENDER (canon): the player character is female; write ${fields} with feminine forms for the player, first person kept.`
+    return `PLAYER GENDER (canon): the player character's gender is not stated; never assign one. Write ${fields} without gendered words for the player — no gendered adjectives, participles or nouns (this matters in languages with grammatical gender).`
+  }
+  if (gender === 'male') {
+    return `PLAYER GENDER (canon): the player character is male; use masculine wording for the player wherever the narration or dialogue refers to them.`
+  }
+  if (gender === 'female') {
+    return `PLAYER GENDER (canon): the player character is female; use feminine wording for the player wherever the narration or dialogue refers to them.`
+  }
+  return `PLAYER GENDER (canon): the player character's gender is not stated; never assign one. Refer to the player without gendered words — in languages with grammatical gender, use no gendered pronouns, adjectives, participles or nouns for the player.`
+}
+
+/**
+ * A non-English group writer's last paragraph: the language rule, then the
+ * player's gender line LAST, so it is the last word the writer reads. The static
+ * prompt is stored once at seeding (`group-reply-language.md` §4) and cannot
+ * carry a per-turn gender, so this dynamic `(canon)` line is what overrides its
+ * "isn't stated" sentence. English never builds it.
+ */
+export function groupReplyLanguageAndGenderRule(entry: ReplyLanguageEntry, gender: EffectivePlayerGender): string {
+  return `${groupReplyLanguageRule(entry)}\n${playerGenderWording(gender)}`
+}
+
+/**
  * The one short gender line the narrator gains when the persona profile cannot
  * carry it. A male/female persona already states its gender above, so no line is
  * added; non-binary is NOT the same instruction as "Gender: non-binary", so the
@@ -386,13 +424,7 @@ function playerGenderLine(input: PromptInput): string {
   const gender = input.playerGender
   if (!gender) return ''
   if ((gender === 'male' || gender === 'female') && input.playerPersona?.gender) return ''
-  if (gender === 'male') {
-    return `PLAYER GENDER (canon): the player character is male; use masculine wording for the player wherever the narration or dialogue refers to them.`
-  }
-  if (gender === 'female') {
-    return `PLAYER GENDER (canon): the player character is female; use feminine wording for the player wherever the narration or dialogue refers to them.`
-  }
-  return `PLAYER GENDER (canon): the player character's gender is not stated; never assign one. Refer to the player without gendered words — in languages with grammatical gender, use no gendered pronouns, adjectives, participles or nouns for the player.`
+  return playerGenderWording(gender)
 }
 
 /**

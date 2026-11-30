@@ -1678,7 +1678,7 @@ await check('story prompt fixed fixture hashes unchanged; only group kind hands 
   // solo-adult (2026-11-30) added soloAdultRule and withAdultRule, used only after a turn is
   // classified adult; `audit:prompt-part-hash` (7/7) proves the normal prompt byte-identical.
   // adult-fade (2026-11-30) added continueRun and the easing line to that rule; 7/7 again.
-  assert.equal(createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex'), '3cdad85cebe9cce6e9b0081ef3ffb792cd44e8bb9e527873d0e5b5f21842af5a')
+  assert.equal(createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex'), '1a447973a2fd4614b626567499a47f6fa783bf392331a6c43634a6ddc5c8e44d')
   console.log(`story builder source sha256 ${createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex')}`)
   // Data is external to this isolated checkout; the caller can supply its path.
   const dataDir = process.env.GROUP_CHAT_DATA_DIR

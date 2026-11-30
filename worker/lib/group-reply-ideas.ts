@@ -13,6 +13,8 @@ import { flushLLMTracesLater } from '../../src/services/llm-trace.service'
 import { idString } from '../../src/utils/mongo-id'
 import { log } from '../../src/utils/logger'
 import type { ReplyLanguageEntry } from '../../src/utils/reply-language'
+import { playerGenderWording } from '../../src/utils/prompt-builder'
+import type { EffectivePlayerGender } from '../../src/models/player-gender'
 import { classifyChoiceGrounding, computeGroundingContext } from './choice-grounding'
 import { cacheIntent, intentCacheKey, judgeSexualIntent } from './intent-router'
 
@@ -50,13 +52,16 @@ export const GROUP_IDEAS_PAIRS_SCHEMA: object = {
  * One line added to the ideas request for a non-English chat (the adult writer
  * takes no schema, so it reads the shape here). English never sees it. The
  * registry's variety is named when the entry authors one; without one the line
- * is byte-identical to what it said before the field existed.
+ * is byte-identical to what it said before the field existed. The player's own
+ * `local` half carries their gender, as solo's buttons do (the same sentence
+ * `choiceGenderInstruction` uses, first person kept, no gendered words when
+ * unknown); the English half is the extractors' bookkeeping and is left alone.
  */
-export function groupIdeasPairsInstruction(entry: ReplyLanguageEntry): string {
+export function groupIdeasPairsInstruction(entry: ReplyLanguageEntry, gender: EffectivePlayerGender = 'unknown'): string {
   const lead = entry.variety
     ? `This chat writes in ${entry.name}. Use ${entry.variety}. Return`
     : `This chat writes in ${entry.name}: return`
-  return `${lead} every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in ${entry.name}"}]}, instead of plain strings.`
+  return `${lead} every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in ${entry.name}"}]}, instead of plain strings.\n${playerGenderWording(gender, 'local')} The English en stays as the rules teach.`
 }
 
 /** Names and words only: the writer is given and returns no id. */
@@ -155,6 +160,18 @@ export function noteGroupIdeaLanguage(event: WorldEventDoc, language?: ReplyLang
   if (language) ideaLanguage.set(event, language)
 }
 
+/**
+ * The player's one effective gender for this turn, handed over like the language
+ * and the intent gate: off the event, never stored. The ideas are the player's
+ * own first-person lines, so a known gender means masculine/feminine forms and
+ * an unknown one means no gendered words at all.
+ */
+const ideaGender = new WeakMap<object, EffectivePlayerGender>()
+
+export function noteGroupIdeaGender(event: WorldEventDoc, gender: EffectivePlayerGender): void {
+  ideaGender.set(event, gender)
+}
+
 /** The pre-ask gate, handed over the same way: the player's adult toggle as the
  *  turn read it and the save's mode. Kept off the event, never stored. */
 const ideaIntentGate = new WeakMap<object, { consented: boolean; mode?: string }>()
@@ -201,6 +218,7 @@ export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
     const messages = groupIdeaMessages(event, input.members, input.player)
     if (!messages.length) return
     const language = ideaLanguage.get(event)
+    const gender = ideaGender.get(event) ?? 'unknown'
     const model = input.adult
       ? input.template.model_preferences?.narration_nsfw || AI_MODELS.groupNsfw
       : input.template.model_preferences?.narration_sfw || AI_MODELS.narrationSfw
@@ -213,7 +231,7 @@ export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
         content = (await callLLMWithFallback({
           model, purpose: 'group_reply_ideas',
           messages: [{ role: 'system', content: [GROUP_IDEAS_PROMPT, ...(input.adult ? [GROUP_IDEAS_ADULT_RULE] : []),
-            ...(language ? [groupIdeasPairsInstruction(language)] : [])].join('\n') },
+            ...(language ? [groupIdeasPairsInstruction(language, gender)] : [])].join('\n') },
             { role: 'user', content: JSON.stringify({ player: input.player, messages }) }],
           maxTokens: GROUP_IDEAS_MAX_TOKENS, timeoutMs: GROUP_IDEAS_TIMEOUT_MS,
           // The adult writer's hosts refuse a schema or a reasoning switch with a

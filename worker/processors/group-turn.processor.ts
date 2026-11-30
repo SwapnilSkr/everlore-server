@@ -21,9 +21,10 @@ import { env } from '../../src/config/env'
 import { NSFW_MODE } from '../../src/utils/chat-modes'
 import { startIntentRouter, decideIntentRoute, resolveNsfwIntent, intentCacheKey, readCachedIntent } from '../lib/intent-router'
 import { decideReplyLanguage, startReplyLanguageCheck, type ReplyLanguageCheckResult } from '../lib/reply-language-check'
-import { effectiveGroupReplyLanguage, enabledGroupReplyLanguages, groupReplyLanguageRule } from '../../src/utils/reply-language'
+import { effectiveGroupReplyLanguage, enabledGroupReplyLanguages } from '../../src/utils/reply-language'
+import { groupReplyLanguageAndGenderRule } from '../../src/utils/prompt-builder'
 import { startGroupSelfies } from '../lib/group-selfies'
-import { startGroupReplyIdeas, noteGroupIdeaLanguage, noteGroupIdeaIntentGate } from '../lib/group-reply-ideas'
+import { startGroupReplyIdeas, noteGroupIdeaLanguage, noteGroupIdeaIntentGate, noteGroupIdeaGender } from '../lib/group-reply-ideas'
 import { groupWitnessOf, startGroupWitness, startGroupPickupCopy, type GroupPickupCopy } from '../../src/services/group-chat/witness'
 import { pickStatus } from '../../src/services/group-chat/ideas'
 import { publicGroupData } from '../../src/services/group-chat/public'
@@ -395,7 +396,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
             situation: origin === 'player' ? split && (!addressedPrompt || laterInScene) ? '' : groupLineText(playerLine)
               : origin === 'catchup' ? `Write up to four messages they sent while ${config.player} was away. Topic: ${topic}`
                 : `${config.player} is quiet. The group carries on. Topic: ${topic}`,
-            replyLanguageRule: turnGroupLanguage ? groupReplyLanguageRule(turnGroupLanguage) : undefined,
+            replyLanguageRule: turnGroupLanguage ? groupReplyLanguageAndGenderRule(turnGroupLanguage, knownGender ?? 'unknown') : undefined,
           })
           const adultOnly = stillAdult && knownGender ? { playerGender: knownGender } : {}
           const baseSystem = addressedPrompt ? buildAddressedStatic({ ...template, members, player: config.player, ...adultOnly }, selected[0], request.excludedVoice)
@@ -508,6 +509,10 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     }
     await groupLanguageWrite
     noteGroupIdeaLanguage(event, turnGroupLanguage)
+    // §4: the player's own first-person idea lines carry their gender, as solo's
+    // buttons do. Handed over the same way as the language, so the call below
+    // keeps its exact text.
+    noteGroupIdeaGender(event, knownGender ?? 'unknown')
     // The ideas' pre-ask takes the same gate as the router: an adult-capable
     // template, the player's toggle as the turn read it, and not the adult mode.
     noteGroupIdeaIntentGate(event, { consented: adultAllowed(fresh), mode: instance.mode })

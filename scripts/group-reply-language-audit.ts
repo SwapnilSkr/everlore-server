@@ -19,6 +19,7 @@ import {
   groupReplyLanguageRule,
   type ReplyLanguageEntry,
 } from '../src/utils/reply-language'
+import { buildPrompt, groupReplyLanguageAndGenderRule, playerGenderWording } from '../src/utils/prompt-builder'
 import { buildAddressedStatic, buildDirectStatic, buildGroupDynamic, buildGroupStatic } from '../src/services/group-chat/prompt'
 import { emptyLineCounts, filterLines, parseLines, stripStageDirections, timeLines, trimReply } from '../src/services/group-chat/lines'
 import {
@@ -37,6 +38,7 @@ import {
 } from '../worker/lib/reply-language-check'
 import { buildGroupWitnessRequest, groupWitnessEventFields, groupWitnessProblem, runGroupWitness, startGroupPickupCopy } from '../src/services/group-chat/witness'
 import { decideIntentRoute } from '../worker/lib/intent-router'
+import { choiceGenderInstruction } from '../worker/lib/metadata-extractor'
 import { SIGNAL_THRESHOLD } from '../worker/lib/nsfw-classifier'
 
 const ALL = ['pt', 'es']
@@ -149,10 +151,12 @@ await check('rule: an entry without a variety gives the exact text it gave befor
   assert.equal(groupReplyLanguageRule(NO_VARIETY), 'REPLY LANGUAGE (hard rule): write every message in Spanish, the way people really text in Spanish. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
 })
 
-await check("rule: every writer call gets the turn's language", async () => {
+await check("rule: every writer call gets the turn's language and gender", async () => {
   const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
   assert.equal((source.match(/buildGroupDynamic\(/g) ?? []).length, 1, 'more than one dynamic message builder')
-  assert.ok(source.includes('replyLanguageRule: turnGroupLanguage ? groupReplyLanguageRule(turnGroupLanguage) : undefined'))
+  // §bug (rl-gc-6): the dynamic carries the language line and, last, the player's
+  // gender in the same helper, built from the turn's own `knownGender`.
+  assert.ok(source.includes('replyLanguageRule: turnGroupLanguage ? groupReplyLanguageAndGenderRule(turnGroupLanguage, knownGender ?? \'unknown\') : undefined'))
   assert.ok(source.includes('const turnGroupLanguage = groupLanguage'))
   assert.ok(source.includes('const groupLanguage = effectiveGroupReplyLanguage') || source.includes('let groupLanguage = effectiveGroupReplyLanguage'))
 })
@@ -604,7 +608,7 @@ await check('ideas: English request and output are byte-identical', () => {
 
 await check('ideas: the pairs instruction names the language, its variety and the shape', () => {
   for (const entry of [PT, ES]) {
-    const line = groupIdeasPairsInstruction(entry)
+    const line = groupIdeasPairsInstruction(entry, 'unknown')
     assert.ok(line.includes(`This chat writes in ${entry.name}`), `${entry.code} must name the language in the lead`)
     // (b) the registry's own variety reaches the ideas request, never a copy of it.
     assert.ok(entry.variety && line.includes(entry.variety), `${entry.code} must name the registry variety`)
@@ -614,7 +618,7 @@ await check('ideas: the pairs instruction names the language, its variety and th
 })
 
 await check('ideas: an entry without a variety gives the exact text it gave before', () => {
-  assert.equal(groupIdeasPairsInstruction(NO_VARIETY), 'This chat writes in Spanish: return every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in Spanish"}]}, instead of plain strings.')
+  assert.equal(groupIdeasPairsInstruction(NO_VARIETY, 'unknown'), 'This chat writes in Spanish: return every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in Spanish"}]}, instead of plain strings.\nPLAYER GENDER (canon): the player character\'s gender is not stated; never assign one. Write local without gendered words for the player — no gendered adjectives, participles or nouns (this matters in languages with grammatical gender). The English en stays as the rules teach.')
 })
 
 await check('ideas: the turn hands its settled language to the call', async () => {
@@ -626,7 +630,150 @@ await check('ideas: the turn hands its settled language to the call', async () =
   assert.ok(ideas.includes('language ? groupIdeaPairTexts(content, ideaInput) : groupIdeaTexts(content, ideaInput)'))
 })
 
-// ── 6. the English pins the existing group audit owns ────────────────────────
+// ── 5a. the player's gender in a group chat (brief rl-gc-6) ──────────────────
+// Solo words the player's gender in `playerGenderLine`; its wording must be ONE
+// source, so `playerGenderWording` is what solo and a group both build from.
+const GENDERS = ['male', 'female', 'non_binary', 'unknown'] as const
+const SOLO_BASE: Parameters<typeof buildPrompt>[0] = {
+  seedPrompt: 'A lamplit harbour inn where the tide decides who stays.', isSentient: false,
+  worldState: {}, activeFlags: {}, globalLore: 'The harbour trades salt, rope and rumour.',
+  retrievedLore: [], retrievedMemories: [], sceneSummary: null, recentEvents: [],
+  userMessage: 'I wait by the bar.', userSpokenInput: 'I wait by the bar.', maxTokens: 9000,
+  proseOnly: true, narrationPov: 'third', chatMode: 'saga', narrativeStyle: 'noir',
+  narrationTone: 'cinematic', toneExampleSeed: 'fixture-instance', messageLength: 'medium',
+}
+const writerRuleOf = (entry: ReplyLanguageEntry, gender: (typeof GENDERS)[number]) =>
+  buildGroupDynamic({ ...dynamicBase, replyLanguageRule: groupReplyLanguageAndGenderRule(entry, gender) } as never)
+const lastParagraph = (text: string) => text.split('\n\n').at(-1) ?? ''
+
+await check('gender: one helper is the only source of the player-gender sentence', async () => {
+  // (6c) Solo's `playerGenderLine` produces exactly the helper's text for all four.
+  for (const gender of GENDERS) {
+    const dynamic = buildPrompt({ ...SOLO_BASE, playerGender: gender }).messages[1].content
+    assert.ok(dynamic.includes(playerGenderWording(gender)), `${gender}: solo does not carry the helper's sentence`)
+    assert.equal((dynamic.match(/PLAYER GENDER/g) ?? []).length, 1, `${gender}: solo emits more than one line`)
+  }
+  // The bytes a solo prompt carries are pinned: a refactor must not move them.
+  const shaOf = (value: string) => sha(value)
+  for (const [gender, pin] of [
+    ['male', 'd9129d0dd6a7fe39d9edb945c9511b416b640d6c6a7f8dd3c8b93e9a20e0416a'],
+    ['female', '78acb95e2b66431f6836bbcf249caa07df5c091aac70fc3c386d76095419b752'],
+    ['non_binary', '91d57a148396c77d67930fa62780f75b4fcbe58d2ba649b241d5d05ce27c00e6'],
+    ['unknown', '91d57a148396c77d67930fa62780f75b4fcbe58d2ba649b241d5d05ce27c00e6'],
+  ] as const) {
+    assert.equal(shaOf(buildPrompt({ ...SOLO_BASE, playerGender: gender }).messages[1].content), pin, `${gender}: solo's dynamic moved`)
+  }
+  // And the helper is the one place that says it: `reply-language.ts` holds no
+  // copy, and solo builds its line through the helper.
+  const replyLanguage = await readFile(new URL('../src/utils/reply-language.ts', import.meta.url), 'utf8')
+  assert.equal((replyLanguage.match(/the player character is (male|female);/g) ?? []).length, 0, 'the group file must not hold a copy')
+  const builder = await readFile(new URL('../src/utils/prompt-builder.ts', import.meta.url), 'utf8')
+  assert.equal((builder.match(/the player character is (male|female);/g) ?? []).length, 4, 'the helper must be the only known-gender sentences (narrator + fields)')
+  assert.ok(builder.includes('return playerGenderWording(gender)'), 'solo must build its line through the helper')
+  assert.equal((builder.match(/\(canon\): the player character is male; use masculine/g) ?? []).length, 1, 'the narrator sentence must exist once in the helper')
+})
+
+await check('gender: pt and es writers carry the line last, for each gender (6a)', () => {
+  for (const entry of [PT, ES]) {
+    for (const gender of GENDERS) {
+      const rule = groupReplyLanguageAndGenderRule(entry, gender)
+      assert.ok(rule.startsWith(groupReplyLanguageRule(entry)), `${entry.code}/${gender}: the language rule must come first`)
+      assert.equal(lastParagraph(writerRuleOf(entry, gender)), rule, `${entry.code}/${gender}: the gender rule must be the last paragraph`)
+      assert.ok(rule.endsWith(playerGenderWording(gender)), `${entry.code}/${gender}: the player-gender line must be the last word`)
+      assert.equal((buildGroupDynamic({ ...dynamicBase, replyLanguageRule: rule } as never).match(/PLAYER GENDER/g) ?? []).length, 1, `${entry.code}/${gender}: exactly one gender line`)
+      // (6a) A known gender must not leave the static "isn't stated" bold sentence uncontradicted.
+      if (gender === 'male' || gender === 'female') {
+        assert.ok(rule.includes('(canon)') && /use (masculine|feminine) wording/.test(rule), `${entry.code}/${gender}: the dynamic must contradict "isn't stated"`)
+        assert.ok(rule.includes(gender === 'male' ? 'is male' : 'is female'), `${entry.code}/${gender}: the line must plainly state the gender`)
+      } else {
+        assert.ok(rule.includes("'s gender is not stated"), `${entry.code}/${gender}: the neutral line must say it is not stated`)
+        assert.ok(!/is (a man|a woman)\b/.test(rule), `${entry.code}/${gender}: no gender may be assigned`)
+      }
+    }
+  }
+})
+
+await check('gender: English writer messages and statics are byte-identical (6b)', () => {
+  // An English turn never builds the rule: `turnGroupLanguage` is undefined. The
+  // plain dynamic and the pinned statics are the ones the group audit owns.
+  const plain = buildGroupDynamic(dynamicBase as never)
+  assert.equal(sha(plain), '038fb34faad4dc52da8f37428ee3345dd207030c5a7a0bb8d053781ed8a9a9f5')
+  assert.equal(plain, buildGroupDynamic({ ...dynamicBase, replyLanguageRule: undefined } as never))
+  for (const prompt of [buildGroupStatic(template as never), buildAddressedStatic(template as never, members[0] as never),
+    buildDirectStatic(buildGroupStatic(template as never), members[0] as never, player)]) {
+    assert.ok(!prompt.includes('REPLY LANGUAGE') && !prompt.includes('PLAYER GENDER'), 'a static must never carry a language or gender rule')
+  }
+})
+
+await check('gender: the static prompt is not given the gender, by design (6a)', async () => {
+  // The static prompt is stored once at seeding (contract §4) and reused on every
+  // turn, so it cannot carry a per-turn gender; the dynamic `(canon)` line is the
+  // one that overrides its "isn't stated" sentence. This is the alias fix.
+  const processor = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  assert.ok(processor.includes("replyLanguageRule: turnGroupLanguage ? groupReplyLanguageAndGenderRule(turnGroupLanguage, knownGender ?? 'unknown') : undefined"),
+    'the turn must hand the gender to the dynamic rule')
+  // The adult route keeps its own adult-only static line and must not be doubled.
+  assert.ok(processor.includes('const adultOnly = stillAdult && knownGender'), 'the adult route keeps its static line')
+})
+
+await check('gender: the ideas pair carries the gender, English ideas unchanged (6d)', async () => {
+  for (const entry of [PT, ES]) {
+    for (const gender of GENDERS) {
+      const line = groupIdeasPairsInstruction(entry, gender)
+      assert.ok(line.includes('local'), `${entry.code}/${gender}: the line must name the field it words`)
+      assert.equal(line.split('\n').at(-1), playerGenderWording(gender, 'local') + ' The English en stays as the rules teach.',
+        `${entry.code}/${gender}: the gender line must be the pair rule's own last line`)
+      if (gender === 'male') assert.ok(line.includes('with masculine forms'), 'a known male must ask for masculine forms')
+      if (gender === 'female') assert.ok(line.includes('with feminine forms'), 'a known female must ask for feminine forms')
+      if (gender === 'non_binary' || gender === 'unknown') assert.ok(line.includes('without gendered'), 'an unknown must forbid gendered words')
+      // The English half is left alone.
+      assert.ok(line.includes('The English en stays as the rules teach.'), `${entry.code}/${gender}: the English half must be left alone`)
+    }
+  }
+  // English ideas never build a pair line at all; the pinned request is unchanged.
+  assert.equal(sha(GROUP_IDEAS_PROMPT), 'fdf70b02fc206b472c7c687b048d9723226ba1b22398164d02cc60794a1986f1')
+  // The call hands the turn's gender over, the way it hands the language.
+  const ideasSource = await readFile(new URL('../worker/lib/group-reply-ideas.ts', import.meta.url), 'utf8')
+  assert.ok(ideasSource.includes('groupIdeasPairsInstruction(language, gender)'), 'the ideas call must hand the gender to the pair rule')
+  assert.ok(ideasSource.includes('const gender = ideaGender.get(event) ?? \'unknown\''), 'the ideas must read the handed-over gender')
+})
+
+await check('gender: no adult pt/es turn carries two conflicting statements (6e)', async () => {
+  // §3: the adult writer's static line (buildAddressedStatic with `playerGender`)
+  // and its own `bodyLine` are dynamic and sit beside the turn, so the new
+  // gender line must AGREE with them, never contradict. Compose the real adult
+  // static + the new dynamic rule and check the whole prompt holds one truth.
+  for (const entry of [PT, ES]) {
+    for (const gender of ['male', 'female'] as const) {
+      const staticAdult = buildAddressedStatic({ ...template, playerGender: gender } as never, members[0] as never)
+      const dynamic = buildGroupDynamic({ ...dynamicBase, replyLanguageRule: groupReplyLanguageAndGenderRule(entry, gender) } as never)
+      const whole = `${staticAdult}\n${dynamic}`
+      assert.ok(!whole.includes("'s gender is not stated"), `${entry.code}/${gender}: the adult prompt also says the gender is unstated`)
+      assert.equal((whole.match(/PLAYER GENDER/g) ?? []).length, 1, `${entry.code}/${gender}: the dynamic adds one gender line over the static's plain sentence`)
+      // The static's plain sentence and the dynamic's canon line name the same gender.
+      const word = gender === 'male' ? 'a man' : 'a woman'
+      assert.ok(staticAdult.includes(`${player} is ${word}.`), `${entry.code}/${gender}: the adult static must keep its own sentence`)
+      assert.ok(dynamic.includes(gender === 'male' ? 'is male' : 'is female'), `${entry.code}/${gender}: the dynamic must name the same gender`)
+    }
+    // An unknown gender on an adult turn: one neutral statement, never a guess.
+    // The static says "isn't stated", the dynamic "is not stated" — the same truth.
+    const whole = `${buildAddressedStatic(template as never, members[0] as never)}\n${buildGroupDynamic({ ...dynamicBase, replyLanguageRule: groupReplyLanguageAndGenderRule(entry, 'unknown') } as never)}`
+    assert.equal((whole.match(/gender isn't stated|gender is not stated/g) ?? []).length, 2, `${entry.code}/unknown: the static and the dynamic each say it once, agreeing`)
+    assert.ok(!/is (a man|a woman)\./.test(whole), `${entry.code}/unknown: no gender may be guessed`)
+  }
+})
+
+
+await check('gender: the helper reuses the choice pass sentence, word for word (report Q1)', () => {
+  // Brief §1: "reuse its sentence shape for the ideas." The helper's `fields`
+  // form must be exactly `choiceGenderInstruction(gender, false)`, so a later
+  // round can have the choice pass share it without a byte moving.
+  for (const gender of GENDERS) {
+    assert.equal(playerGenderWording(gender, 'label and send'), choiceGenderInstruction(gender, false), `${gender}: the fields form drifted from the choice pass`)
+  }
+})
+
+
 await check("identity: the group-chat audit's English pins are unchanged", async () => {
   const source = await readFile(new URL('./group-chat-audit.ts', import.meta.url), 'utf8')
   for (const pin of ['1726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c',
@@ -880,8 +1027,8 @@ async function runBites() {
       edits: [[replyLanguage, 'write every message in ${entry.name}', 'write every message in English']] },
     { name: 'rule: the region is dropped', check: "rule: names the chat's language, its variety and the Name: message format",
       edits: [[replyLanguage, 'text in ${entry.name}.${variety} The example', 'text in ${entry.name}. The example']] },
-    { name: 'rule: the writer never gets it', check: "rule: every writer call gets the turn's language",
-      edits: [[processor, 'replyLanguageRule: turnGroupLanguage ? groupReplyLanguageRule(turnGroupLanguage) : undefined,', 'replyLanguageRule: undefined,']] },
+    { name: 'rule: the writer never gets it', check: "rule: every writer call gets the turn's language and gender",
+      edits: [[processor, "replyLanguageRule: turnGroupLanguage ? groupReplyLanguageAndGenderRule(turnGroupLanguage, knownGender ?? 'unknown') : undefined,", 'replyLanguageRule: undefined,']] },
     { name: 'rule: the heat rule is dropped', check: 'rule: the adult heat rule is not weakened',
       edits: [[prompt, '`${heatRule(member.name, input.player)}\\nSay something new each time', '`Say something new each time']] },
     { name: 'lines: accented names stop parsing', check: 'lines: Portuguese lines parse, filter and time',
@@ -932,6 +1079,19 @@ async function runBites() {
       edits: [[ideas, 'This chat writes in ${entry.name}. Use ${entry.variety}. Return', 'This chat writes in ${entry.name}. Return']] },
     { name: 'ideas: the settled language is dropped', check: 'ideas: the turn hands its settled language to the call',
       edits: [[processor, 'noteGroupIdeaLanguage(event, turnGroupLanguage)', 'noteGroupIdeaLanguage(event, undefined)']] },
+    // ── 5a. the player's gender (brief rl-gc-6) ────────────────────────────
+    { name: 'gender: the pt writer loses the gender line', check: 'gender: pt and es writers carry the line last, for each gender (6a)',
+      edits: [['src/utils/prompt-builder.ts', '  return `${groupReplyLanguageRule(entry)}\\n${playerGenderWording(gender)}`', '  return groupReplyLanguageRule(entry)']] },
+    { name: 'gender: the wrong gender is handed over (female -> male)', check: 'gender: pt and es writers carry the line last, for each gender (6a)',
+      edits: [['src/utils/prompt-builder.ts', 'PLAYER GENDER (canon): the player character is female; use feminine wording', 'PLAYER GENDER (canon): the player character is male; use masculine wording']] },
+    { name: 'gender: the ideas instruction loses the gender', check: 'gender: the ideas pair carries the gender, English ideas unchanged (6d)',
+      edits: [[ideas, "\\n${playerGenderWording(gender, 'local')} The English en stays as the rules teach.`", '`']] },
+    { name: 'gender: the ideas gender is dropped from the call', check: 'gender: the ideas pair carries the gender, English ideas unchanged (6d)',
+      edits: [[ideas, 'groupIdeasPairsInstruction(language, gender)', 'groupIdeasPairsInstruction(language)']] },
+    { name: 'gender: solo\'s line is changed', check: 'gender: one helper is the only source of the player-gender sentence',
+      edits: [['src/utils/prompt-builder.ts', 'PLAYER GENDER (canon): the player character is male; use masculine wording', 'PLAYER GENDER (canon): the player character is a guy; prefer masculine wording']] },
+    { name: 'gender: solo stops going through the helper', check: 'gender: one helper is the only source of the player-gender sentence',
+      edits: [['src/utils/prompt-builder.ts', '  return playerGenderWording(gender)', "  return gender === 'male' ? 'PLAYER GENDER (canon): the player character is male; use masculine wording for the player wherever the narration or dialogue refers to them.' : playerGenderWording(gender)"]] },
     { name: 'identity: a group audit pin moves', check: "identity: the group-chat audit's English pins are unchanged",
       edits: [['scripts/group-chat-audit.ts', "'1726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'", "'0726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'"]] },
     // ── §7 the witness ─────────────────────────────────────────────────────

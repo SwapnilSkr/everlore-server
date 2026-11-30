@@ -41,8 +41,10 @@
  *     every provider call answered locally, zero spend, outputs in language/dry/<lang>/)
  *   bun run <worktree>/everlore-server/scripts/group-language-live.ts --lang=pt          (paid; orchestrator only)
  *   --lang=pt|es plays 12 player turns; --lang=en plays the first 4 (timing baseline).
+ *   An optional `--gender=male|female` sets the scratch player's gender; outputs go
+ *   to `language/<lang>-<gender>/` so the unset run is never overwritten.
  *
- * Outputs: `<workspace>/.agents/probes/group-chat/language/<lang>/`
+ * Outputs: `<workspace>/.agents/probes/group-chat/language/<lang>[-<gender>]/`
  *   transcript.md, atoms.md, checks.md, timing.json, spend.json
  */
 
@@ -82,16 +84,30 @@ const args = new Set(rawArgs)
 const langArg = rawArgs.find(arg => arg.startsWith('--lang='))?.slice('--lang='.length)
 const LANG = langArg as 'pt' | 'es' | 'en' | undefined
 if (LANG !== undefined && !['pt', 'es', 'en'].includes(LANG)) throw new Error(`Unknown --lang=${langArg}; expected pt, es or en`)
+/**
+ * Optional player gender for the scratch player: `--gender=male|female` sets
+ * `preferences.gender` before create, so the run exercises the known-gender
+ * wording. With no flag the player stays gender-unset, as before.
+ */
+const genderArg = rawArgs.find(arg => arg.startsWith('--gender='))?.slice('--gender='.length)
+const GENDER = genderArg as 'male' | 'female' | undefined
+if (genderArg !== undefined && !['male', 'female'].includes(genderArg)) throw new Error(`Unknown --gender=${genderArg}; expected male or female`)
 // A misquoted flag must not fall through to the paid run.
-const unknownArgs = rawArgs.filter(arg => !['--selftest', '--plan', '--dry'].includes(arg) && !arg.startsWith('--lang='))
+const unknownArgs = rawArgs.filter(arg => !['--selftest', '--plan', '--dry'].includes(arg) && !arg.startsWith('--lang=') && !arg.startsWith('--gender='))
 if (unknownArgs.length) throw new Error(`Unknown argument(s): ${unknownArgs.join(' | ')}`)
 const MODE: 'selftest' | 'plan' | 'dry' | 'run' = args.has('--selftest') ? 'selftest' : args.has('--plan') ? 'plan'
   : args.has('--dry') ? 'dry' : 'run'
 if (MODE !== 'selftest' && !LANG) throw new Error('--lang=pt|es|en is required (only --selftest works without it)')
 /** Offline rehearsal: every provider call is answered locally and costs nothing. */
 const DRY = MODE === 'dry'
-/** A dry run writes its own directory, so its fixtures can never be read as results. */
-const RUN_DIR = LANG ? (DRY ? join(LANGUAGE_DIR, 'dry', LANG) : join(LANGUAGE_DIR, LANG)) : LANGUAGE_DIR
+/** A dry run writes its own directory, so its fixtures can never be read as results.
+ *  A `--gender` run gets its own `<lang>-<gender>/` directory too, so it never
+ *  overwrites the unset run. Pure, so the selftest can pin it. */
+function runDirFor(lang: 'pt' | 'es' | 'en' | undefined, gender: 'male' | 'female' | undefined, dry: boolean): string {
+  if (!lang) return LANGUAGE_DIR
+  return join(LANGUAGE_DIR, dry ? 'dry' : '', dry || !gender ? lang : `${lang}-${gender}`)
+}
+const RUN_DIR = runDirFor(LANG, GENDER, DRY)
 const LEDGER_FILE = join(LANGUAGE_DIR, 'spend.json')
 const WORK_DIR = process.env.COMMANDCODE_SCRATCHPAD || join(LANGUAGE_DIR, 'tmp')
 
@@ -1189,20 +1205,27 @@ async function selftest(): Promise<void> {
       }
     }
 
-    // 9. The three projections fit the shared cap with margin.
+    // 9. The `--gender` flag: only male/female, and its own output directory.
+    assert(runDirFor('pt', undefined, false).endsWith(join('language', 'pt')), 'the unset run must keep language/pt')
+    assert(runDirFor('pt', 'male', false).endsWith(join('language', 'pt-male')), 'a gender run must not overwrite the unset run')
+    assert(runDirFor('es', 'female', false).endsWith(join('language', 'es-female')), 'each language and gender gets its own directory')
+    assert(runDirFor('pt', 'male', true).endsWith(join('language', 'dry', 'pt')), 'a dry run never branches on gender')
+    for (const value of ['', 'goblin', 'non_binary', 'Male']) assert(!['male', 'female'].includes(value), `--gender=${value} must be refused`)
+
+    // 10. The three projections fit the shared cap with margin.
     const projected = (['pt', 'es', 'en'] as const).map(code => projectStage(code))
     const total = projected.reduce((sum, stage) => sum + stage.usd, 0)
     assert(total < CAP_USD, `the three projections $${total.toFixed(4)} do not fit the $${CAP_USD.toFixed(2)} cap`)
     assert(CAP_USD - total > 0.02, `only $${(CAP_USD - total).toFixed(4)} of margin is left under the cap`)
     for (const stage of projected) assert(stage.usd < CAP_USD, `${stage.lang} alone passes the cap`)
 
-    // 10. Nothing secret was printed.
+    // 11. Nothing secret was printed.
     const secret = process.env.OPENROUTER_API_KEY || ''
     assert(!secret || !printed.join('\n').includes(secret), 'the selftest printed the OpenRouter key')
   } finally {
     console.log = originalLog
   }
-  console.log('PASS selftest: dead env and language switches, allowed-hosts-only fetch, local Mongo guard, cosine vector stub, spend guard and estimates, witness acceptance conditions, group language switch, 12-turn fixture, three projections under the cap; no secret printed')
+  console.log('PASS selftest: dead env and language switches, allowed-hosts-only fetch, local Mongo guard, cosine vector stub, spend guard and estimates, witness acceptance conditions, group language switch, 12-turn fixture, --gender flag and output dirs, three projections under the cap; no secret printed')
 }
 
 // ---------------------------------------------------------------- run
@@ -1330,7 +1353,7 @@ async function runProbe(): Promise<number> {
   // language: exactly the rule `instanceService.create` reads. No language for en.
   await mongoColl.users().insertOne({
     _id: playerId, guest: false, account_status: 'active',
-    preferences: { player_name: PLAYER, nsfw_enabled: true, ...(lang === 'en' ? {} : { reply_language: lang }) },
+    preferences: { player_name: PLAYER, nsfw_enabled: true, ...(lang === 'en' ? {} : { reply_language: lang }), ...(GENDER ? { gender: GENDER } : {}) },
   } as never)
 
   // THE real create path: it stores `reply_language` from the setting and
