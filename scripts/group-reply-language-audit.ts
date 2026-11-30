@@ -36,6 +36,8 @@ import {
   startReplyLanguageCheck,
 } from '../worker/lib/reply-language-check'
 import { buildGroupWitnessRequest, groupWitnessEventFields, groupWitnessProblem, runGroupWitness, startGroupPickupCopy } from '../src/services/group-chat/witness'
+import { decideIntentRoute } from '../worker/lib/intent-router'
+import { SIGNAL_THRESHOLD } from '../worker/lib/nsfw-classifier'
 
 const ALL = ['pt', 'es']
 const PT = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ALL, ALL) as ReplyLanguageEntry
@@ -350,6 +352,50 @@ await check('detection: starts beside the router, applies before the writers, la
   const ideas = source.indexOf('const ideas = startGroupReplyIdeas')
   assert.ok(completion > 0 && lateApply > completion, 'a late answer must land after the completion frame')
   assert.ok(ideas > lateApply, 'the ideas call must read the settled language from the save')
+})
+
+// ── 4a. routing the native line, like solo ──────────────────────────────────
+// The router is started on the player's native line (~129). Handing `decide` the
+// English pickup copy instead compares a different text, and the router throws
+// its answer away (`intent-router.ts` `fallback = 'gated'`). The turn therefore
+// routes the native line and the chat's language, exactly as solo does.
+type RouteRouter = Parameters<typeof decideIntentRoute>[0]['router']
+const fakeRouter = (settled: boolean, sexual?: boolean) => ({
+  decide: () => ({ settled, ...(sexual === undefined ? {} : { sexual }) }),
+}) as unknown as RouteRouter
+const routeOf = (text: string, router: RouteRouter, language?: string) => decideIntentRoute({
+  router, capable: true, enabled: true, mode: undefined, text, recentEvents: [],
+  ...(language ? { language } : {}),
+})
+
+await check('routing: the processor routes the native line and the chat’s language, never the pickup copy', async () => {
+  const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  const start = source.indexOf('const route = decideIntentRoute(')
+  const end = source.indexOf('const routerYes', start)
+  assert.ok(start > 0 && end > start, 'the route call must sit before the router verdict')
+  const call = source.slice(start, end)
+  assert.ok(call.includes("text: origin === 'player' ? userMessage : ''"), 'the router must judge the player’s native line')
+  assert.ok(call.includes('...(turnGroupLanguage ? { language: turnGroupLanguage.code } : {})'),
+    'the chat’s own language must reach the pt/es fallback, omitted for English')
+  assert.ok(!call.includes('pickupEnglish') && !call.includes('routeEnglish'),
+    'the English pickup copy must not decide the route')
+  assert.ok(!source.includes('routeEnglish'), 'the routing copy is gone from the processor')
+})
+
+await check('routing: an on-time router answer counts, a late one falls back to the pt/es branch', () => {
+  // §bug: settled `true` on a native pt line is an adult turn, never gated away.
+  const settled = routeOf('quero transar com você agora', fakeRouter(true, true), 'pt')
+  assert.equal(settled.routerSettled, true)
+  assert.equal(settled.sceneClassification, 'nsfw')
+  // Late: the English lexicon scores the pt line at zero, so the pt branch reads
+  // the native act and carries it.
+  const lateAct = routeOf('quero transar com você agora', fakeRouter(false), 'pt')
+  assert.equal(lateAct.routerSettled, false)
+  assert.equal(lateAct.currentTurnScore, SIGNAL_THRESHOLD)
+  assert.equal(lateAct.sceneClassification, 'nsfw')
+  // A pt line with no act, no momentum, is sfw.
+  const latePlain = routeOf('Oi, tudo bem?', fakeRouter(false), 'pt')
+  assert.equal(latePlain.sceneClassification, 'sfw')
 })
 
 // ── 4b. the idea tap (§9) ───────────────────────────────────────────────────
@@ -847,6 +893,10 @@ async function runBites() {
       edits: [['src/services/play-ws.service.ts', '            ...(payload.from_idea === undefined ? {} : { fromIdea: payload.from_idea }),\n', '']] },
     { name: 'idea tap: the dispatch accepts a non-true value', check: 'idea tap: only a literal `true` in the payload reaches the job',
       edits: [['src/services/generation.service.ts', 'return value === true ? true : undefined', 'return value ? true : undefined']] },
+    { name: 'routing: the English copy is passed as the route text', check: 'routing: the processor routes the native line and the chat’s language, never the pickup copy',
+      edits: [[processor, "text: origin === 'player' ? userMessage : '',", "text: origin === 'player' ? 'You took your time.' : '',"]] },
+    { name: 'routing: the language is dropped from the call', check: 'routing: the processor routes the native line and the chat’s language, never the pickup copy',
+      edits: [[processor, '...(turnGroupLanguage ? { language: turnGroupLanguage.code } : {})', '...({})']] },
     { name: 'ideas: the player is given the English half', check: 'ideas: pairs give the player local only',
       edits: [[ideas, 'kept.push(local)', 'kept.push(en)']] },
     { name: 'ideas: the guard is not run', check: 'ideas: the grounding guard reads the English half',

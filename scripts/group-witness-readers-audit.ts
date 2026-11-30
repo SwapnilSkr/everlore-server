@@ -180,14 +180,17 @@ await check('the fact and hidden-word checks take the pickup copy, else native',
   assert.equal(groupContainsName('Elena: Sorry.', 'elena'), true, 'accent- and case-insensitive')
 })
 
-await check('the turn hands the pickup copy to the three moved call sites', async () => {
+await check('the turn routes the native line and still hands the pickup copy to the fact and hidden-word checks', async () => {
   const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
-  // The router fallback, groupLineRaisesFact and groupHiddenWords all read it.
-  assert.ok(source.includes("text: origin === 'player' ? routeEnglish ?? userMessage : ''"), 'the router fallback reads the pickup copy')
+  // Routing judges the native line and the chat's language, exactly as solo does;
+  // the English copy no longer decides it (group-reply-language §4a).
+  assert.ok(source.includes("text: origin === 'player' ? userMessage : '',"), 'the router must judge the player’s native line')
+  assert.ok(source.includes('...(turnGroupLanguage ? { language: turnGroupLanguage.code } : {})'), 'the chat’s language reaches the pt/es fallback')
+  assert.ok(!source.includes('routeEnglish'), 'the pickup copy must not decide the route')
+  // groupLineRaisesFact and groupHiddenWords still read it.
   assert.ok(source.includes('line: userMessage') && source.includes('englishLine: pickupEnglish()'), 'the fact and hidden-word checks take the copy beside the native line')
   assert.equal((source.match(/englishLine: pickupEnglish\(\)/g) ?? []).length, 2,
     'the fact check and the hidden-word check must both take the pickup copy')
-  assert.ok(source.includes('...(routeEnglish !== undefined ? { language: undefined }'), 'a settled English copy routes as English, not as the chat’s language')
   // Started beside the router, cancelled with the turn.
   const pickupStart = source.indexOf('const pickup: GroupPickupCopy =')
   const routerStart = source.indexOf('const router = startIntentRouter')
@@ -391,8 +394,8 @@ async function runBites() {
       edits: [[memory, 'const view = groupWitnessOf(event)', 'const view = groupWitnessOf(events[0])']] },
     { name: '4b index: a member’s lines fold onto the first copy', check: 'groupWitnessMessages: a member’s several messages all survive, by index',
       edits: [[memory, 'const englishAt = (index: number): string => view.lines[index]?.text ?? native[index].text', 'const englishAt = (_index: number): string => view.lines.find(line => line.character_id === native[0].character_id)?.text ?? native[0].text']] },
-    { name: '5 pickup: the router fallback reads native', check: 'the turn hands the pickup copy to the three moved call sites',
-      edits: [[turn, "text: origin === 'player' ? routeEnglish ?? userMessage : ''", "text: origin === 'player' ? userMessage : ''"]] },
+    { name: '5 pickup: the English copy is passed as the route text', check: 'the turn routes the native line and still hands the pickup copy to the fact and hidden-word checks',
+      edits: [[turn, "text: origin === 'player' ? userMessage : '',", "text: origin === 'player' ? 'You took your time.' : '',"]] },
     { name: '6 ensure: a stored copy is remade', check: 'ensureGroupWitness: makes the copy a reader needs, once, and stores it',
       edits: [[witness, "const stored = storedGroupWitness(event)\n  if (stored) return { status: 'accepted', witness: stored, attempts: 0 }", 'const stored = null as ReturnType<typeof storedGroupWitness>']] },
     { name: '7 ensure: the reader never gets the copy (job races the background)', check: 'ensure before read: the memory and summary jobs make the copy first',

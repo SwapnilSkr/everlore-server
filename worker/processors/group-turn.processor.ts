@@ -224,13 +224,15 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // Re-read consent immediately before the first narrator, after retrieval.
     const fresh = await mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION })
     // §7: the lexicon fallback is English vocabulary, so a settled pickup copy
-    // routes as English (`scoreScene`), while an unsettled one routes native by
-    // the chat's own language, exactly as today. No wait either way.
+    // scores as English (`scoreScene`), while an unsettled one routes native by
+    // the chat's own language, exactly as today. No wait either way. The router
+    // was started on the native line, so it is decided on that same text and is
+    // never gated away by handing it a different one.
     const routeEnglish = pickupEnglish()
     const route = decideIntentRoute({ router, capable: template.is_nsfw_capable,
       enabled: adultAllowed(fresh), mode: instance.mode,
-      text: origin === 'player' ? routeEnglish ?? userMessage : '', recentEvents: recent,
-      ...(routeEnglish !== undefined ? { language: undefined } : turnGroupLanguage ? { language: turnGroupLanguage.code } : {}) })
+      text: origin === 'player' ? userMessage : '', recentEvents: recent,
+      ...(routeEnglish !== undefined ? { fallbackText: routeEnglish, language: undefined } : turnGroupLanguage ? { language: turnGroupLanguage.code } : {}) })
     const routerYes = route.routerSettled && route.trace.sexual === true
     const intimate = recent.filter(event => event.type === 'intimate').slice(-2)
     const sceneCandidates = pickSceneMembers(members, userMessage, { adult: true, origin, direct: directWith, last: recent.at(-1) })
