@@ -363,6 +363,7 @@ const ALLOW: Record<string, Classification[]> = {
     { line: "const narrative = String(last?.data?.ai_response || '').trim()", why: 'immediateNarrativeBeat body: kept native' },
     { line: "const playerMsg = event.data?.player_input || ''", why: 'the non-proseOnly (JSON envelope) replay history path, not a live decision' },
     { line: "const aiMsg = event.data?.ai_response || ''", why: 'the non-proseOnly replay history path' },
+    { line: "if (String(data.player_input || '').trim() || data.world_action) break", why: 'continueRun: whether the player wrote anything, never what; same in any language' },
   ],
   'src/services/memory.service.ts': [
     { line: "const last = [...(recentEvents || [])].reverse().find((event) => String(event.data?.ai_response || '').trim())", why: 'openingCharacterName: name-hygiene continuity, native by rl-3' },
