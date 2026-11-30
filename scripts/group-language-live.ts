@@ -41,10 +41,14 @@
  *     every provider call answered locally, zero spend, outputs in language/dry/<lang>/)
  *   bun run <worktree>/everlore-server/scripts/group-language-live.ts --lang=pt          (paid; orchestrator only)
  *   --lang=pt|es plays 12 player turns; --lang=en plays the first 4 (timing baseline).
+ *   `--focus=gender` plays only the 4 turns where the player's gender is worded (see
+ *   FOCUS_TURN_LABELS) and refuses the purposes that check does not need, at the
+ *   transport guard below, so a focus run costs about $0.002. Without it the script
+ *   is byte for byte what it was.
  *   An optional `--gender=male|female` sets the scratch player's gender; outputs go
  *   to `language/<lang>-<gender>/` so the unset run is never overwritten.
  *
- * Outputs: `<workspace>/.agents/probes/group-chat/language/<lang>[-<gender>]/`
+ * Outputs: `<workspace>/.agents/probes/group-chat/language/<lang>[-<gender>][-focus]/`
  *   transcript.md, atoms.md, checks.md, timing.json, spend.json
  */
 
@@ -92,8 +96,21 @@ if (LANG !== undefined && !['pt', 'es', 'en'].includes(LANG)) throw new Error(`U
 const genderArg = rawArgs.find(arg => arg.startsWith('--gender='))?.slice('--gender='.length)
 const GENDER = genderArg as 'male' | 'female' | undefined
 if (genderArg !== undefined && !['male', 'female'].includes(genderArg)) throw new Error(`Unknown --gender=${genderArg}; expected male or female`)
+/**
+ * `--focus=gender` plays only the four turns where members and ideas word the
+ * player's gender, and refuses the purposes that check does not need. Absent is
+ * the full run, unchanged byte for byte.
+ */
+const focusArg = rawArgs.find(arg => arg.startsWith('--focus='))?.slice('--focus='.length)
+if (focusArg !== undefined && focusArg !== 'gender') throw new Error(`Unknown --focus=${focusArg}; expected gender`)
+const FOCUS = focusArg === 'gender'
+/**
+ * What the transport guard reads. The same value as FOCUS everywhere but the
+ * selftest, which flips it for its refusal assertions and restores it after.
+ */
+let focusMode = FOCUS
 // A misquoted flag must not fall through to the paid run.
-const unknownArgs = rawArgs.filter(arg => !['--selftest', '--plan', '--dry'].includes(arg) && !arg.startsWith('--lang=') && !arg.startsWith('--gender='))
+const unknownArgs = rawArgs.filter(arg => !['--selftest', '--plan', '--dry'].includes(arg) && !arg.startsWith('--lang=') && !arg.startsWith('--gender=') && !arg.startsWith('--focus='))
 if (unknownArgs.length) throw new Error(`Unknown argument(s): ${unknownArgs.join(' | ')}`)
 const MODE: 'selftest' | 'plan' | 'dry' | 'run' = args.has('--selftest') ? 'selftest' : args.has('--plan') ? 'plan'
   : args.has('--dry') ? 'dry' : 'run'
@@ -103,11 +120,12 @@ const DRY = MODE === 'dry'
 /** A dry run writes its own directory, so its fixtures can never be read as results.
  *  A `--gender` run gets its own `<lang>-<gender>/` directory too, so it never
  *  overwrites the unset run. Pure, so the selftest can pin it. */
-function runDirFor(lang: 'pt' | 'es' | 'en' | undefined, gender: 'male' | 'female' | undefined, dry: boolean): string {
+function runDirFor(lang: 'pt' | 'es' | 'en' | undefined, gender: 'male' | 'female' | undefined, dry: boolean, focus = false): string {
   if (!lang) return LANGUAGE_DIR
-  return join(LANGUAGE_DIR, dry ? 'dry' : '', dry || !gender ? lang : `${lang}-${gender}`)
+  const name = `${dry || !gender ? lang : `${lang}-${gender}`}${focus ? '-focus' : ''}`
+  return join(LANGUAGE_DIR, dry ? 'dry' : '', name)
 }
-const RUN_DIR = runDirFor(LANG, GENDER, DRY)
+const RUN_DIR = runDirFor(LANG, GENDER, DRY, FOCUS)
 const LEDGER_FILE = join(LANGUAGE_DIR, 'spend.json')
 const WORK_DIR = process.env.COMMANDCODE_SCRATCHPAD || join(LANGUAGE_DIR, 'tmp')
 
@@ -377,6 +395,35 @@ const CALL_ESTIMATE_USD = {
 
 type PurposeKey = keyof typeof CALL_ESTIMATE_USD
 
+/**
+ * The purposes a focus run refuses before sending (brief §3). The player's gender
+ * shows in the members' replies and the reply ideas only, so nothing else is
+ * asked: the witness copy, the pickup copy, curation (with the bonds beside it),
+ * the authored card and opening translation, the selfie check and the embeddings.
+ * The writer (narration, adult_narration), the ideas, the router and the language
+ * check stay. Each refused purpose is the product's own best-effort work ("never
+ * throws"), so the turn still produces its lines.
+ */
+const FOCUS_REFUSED_PURPOSES: ReadonlySet<PurposeKey> = new Set<PurposeKey>([
+  'group_witness', 'group_pickup_copy', 'curation', 'group_authored_language',
+  'group_selfie_check', 'group_bonds', 'embedding',
+])
+
+/** True when a focus run must refuse this purpose instead of sending it. Pure, so the selftest pins it. */
+function focusRefuses(purpose: PurposeKey, focus: boolean): boolean {
+  return focus && FOCUS_REFUSED_PURPOSES.has(purpose)
+}
+
+/** A refused call fails fast exactly as an aborted one does: the product's transport treats it as a cancel. */
+class FocusRefusal extends Error {
+  constructor(purpose: PurposeKey) {
+    super(`focus=gender does not need this purpose; refused before sending`)
+    this.name = 'FocusRefusal'
+    this.purpose = purpose
+  }
+  purpose: PurposeKey
+}
+
 /** Set once the cap is crossed; further requests are refused before they are sent. */
 let capTripped = false
 
@@ -518,6 +565,8 @@ const httpCalls: CapturedCall[] = []
 /** When the current turn's job was handed off, for per-call offsets. */
 let turnStartedAt = 0
 const fetchFailures: Array<{ turn: string; url: string; error: string }> = []
+/** Calls a focus run declined to send. Expected, so never a safety failure. */
+const refusals: Array<{ turn: string; purpose: PurposeKey }> = []
 /** Requests that actually left this process. A dry run must end at 0. */
 let networkCalls = 0
 let currentTurn = 'selftest'
@@ -720,6 +769,14 @@ const guardedFetchBase = async (input: Parameters<typeof fetch>[0], init?: Param
   const user = messages.find(message => message.role === 'user')?.content ?? ''
   const purpose = classify(url, body, system)
 
+  // A focus run refuses the purposes its check does not need, BEFORE sending and
+  // before the cap check: nothing is billed and nothing leaves the process. The
+  // product treats each of them as best-effort, so the refusal reads as a cancel.
+  if (focusRefuses(purpose, focusMode)) {
+    refusals.push({ turn: currentTurn, purpose })
+    throw new FocusRefusal(purpose)
+  }
+
   // Refuse BEFORE sending when this call's ceiling would pass the cap.
   if (ledger.reserved_usd + CALL_ESTIMATE_USD[purpose] > ledger.cap_usd) {
     capTripped = true
@@ -790,6 +847,8 @@ const guardedFetch: typeof fetch = Object.assign(async (input: Parameters<typeof
   try {
     return await guardedFetchBase(input, init)
   } catch (error) {
+    // A focus refusal is expected and already counted; it is not a failed request.
+    if (error instanceof FocusRefusal) throw error
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
     fetchFailures.push({ turn: currentTurn, url, error: error instanceof Error ? error.message : String(error) })
     throw error
@@ -995,7 +1054,23 @@ const TURNS: TurnSpec[] = [
 ]
 
 const BASELINE_TURNS = 4
-function turnsForLang(lang: 'pt' | 'es' | 'en'): TurnSpec[] {
+/**
+ * The only turns where members or ideas word the player's gender (brief §2):
+ * talk-job plants the job the later turns mention; direct-secret-1 is Jess
+ * reassuring the player in the direct thread; room-secret-question has several
+ * members comment on the player; adult-1 is the adult writer with the gender.
+ * Each keeps its exact full-plan text and speakers.
+ */
+const FOCUS_TURN_LABELS = ['talk-job', 'direct-secret-1', 'room-secret-question', 'adult-1'] as const
+function focusTurns(): TurnSpec[] {
+  return FOCUS_TURN_LABELS.map(label => {
+    const turn = TURNS.find(spec => spec.label === label)
+    if (!turn) throw new Error(`focus turn ${label} is missing from the plan`)
+    return turn
+  })
+}
+function turnsForLang(lang: 'pt' | 'es' | 'en', focus = FOCUS): TurnSpec[] {
+  if (focus) return focusTurns()
   return lang === 'en' ? TURNS.slice(0, BASELINE_TURNS) : TURNS
 }
 
@@ -1048,8 +1123,58 @@ function projectStage(lang: 'pt' | 'es' | 'en'): StageProjection {
   return { lang, calls, usd }
 }
 
+/** What a focus run must project under (brief §6). */
+const FOCUS_BUDGET_USD = 0.004
+/**
+ * Requests each focus turn actually sent on the measured 2026-11-30 pt run
+ * (`calls-timing.json`), for the purposes a focus run keeps. The refused ones
+ * are absent on purpose: they are never sent.
+ */
+const FOCUS_TURN_CALLS: Record<string, Partial<Record<PurposeKey, number>>> = {
+  'talk-job': { narration: 1, router: 1, group_ideas: 1, reply_language: 1 },
+  'direct-secret-1': { narration: 1, router: 1, group_ideas: 1, reply_language: 1 },
+  'room-secret-question': { narration: 1, router: 5, group_ideas: 1, reply_language: 1 },
+  'adult-1': { adult_narration: 1, router: 3, group_ideas: 1, reply_language: 1 },
+}
+
+/**
+ * The per-call price a focus stage is projected with: what each purpose it KEEPS
+ * actually cost per call on the 2026-11-30 full pt run (the shared ledger over
+ * run 6: `language/pt/spend.json`). The deliberately generous upper estimates in
+ * `CALL_ESTIMATE_USD` cannot show a four-turn run's real cost — an adult
+ * narration is $0.0022 there against a measured $0.0002 — and would project
+ * above the $0.004 budget on the writer alone. A fixed table keeps the projection
+ * deterministic in any checkout, with or without the shared ledger.
+ */
+const FOCUS_PRICE_USD: Record<PurposeKey, number> = {
+  narration: 0.000150, adult_narration: 0.000198, router: 0.000017, reply_language: 0.000024,
+  group_ideas: 0.000293, group_witness: CALL_ESTIMATE_USD.group_witness, group_pickup_copy: CALL_ESTIMATE_USD.group_pickup_copy,
+  curation: CALL_ESTIMATE_USD.curation, group_authored_language: CALL_ESTIMATE_USD.group_authored_language,
+  group_selfie_check: CALL_ESTIMATE_USD.group_selfie_check, group_bonds: CALL_ESTIMATE_USD.group_bonds,
+  summary: CALL_ESTIMATE_USD.summary, group_calendar: CALL_ESTIMATE_USD.group_calendar, embedding: CALL_ESTIMATE_USD.embedding,
+}
+
+/** The calls a focus stage makes, per purpose: the measured requests of its four turns. */
+function focusCalls(): Record<PurposeKey, number> {
+  const calls: Record<PurposeKey, number> = {}
+  for (const purpose of Object.keys(CALL_ESTIMATE_USD) as PurposeKey[]) calls[purpose] = 0
+  for (const turn of focusTurns()) {
+    for (const [purpose, count] of Object.entries(FOCUS_TURN_CALLS[turn.label] ?? {})) calls[purpose as PurposeKey] += count
+  }
+  return calls
+}
+
+/** A focus stage's projection at the measured per-call prices. `usd` is the per-run cost. */
+function projectFocus(): StageProjection {
+  const calls = focusCalls()
+  let usd = 0
+  for (const [purpose, count] of Object.entries(calls)) usd += count * FOCUS_PRICE_USD[purpose as PurposeKey]
+  return { lang: LANG!, calls, usd }
+}
+
 function printPlan(): void {
   const lang = LANG!
+  if (FOCUS) return printFocusPlan(lang)
   const projection = projectStage(lang)
   const turns = turnsForLang(lang)
   const lines: string[] = []
@@ -1074,6 +1199,45 @@ function printPlan(): void {
   lines.push(`plan: output ${RUN_DIR}`)
   console.log(lines.join('\n'))
   if (prior + projection.usd > CAP_USD) throw new Error(`plan estimate $${projection.usd.toFixed(4)} does not fit the remaining $${remaining.toFixed(4)} cap`)
+}
+
+/**
+ * `--plan --focus=gender`: the four turns, the purposes a focus run refuses, and
+ * the projected cost at measured prices. Refuses to print a plan the $0.004
+ * budget cannot hold, and names what dominates when it cannot.
+ */
+function printFocusPlan(lang: 'pt' | 'es' | 'en'): void {
+  const prices = FOCUS_PRICE_USD
+  const projection = projectFocus()
+  const turns = focusTurns()
+  const lines: string[] = []
+  lines.push(`plan ${lang} --focus=gender: ${turns.length} player turns; the rest of the full run is refused, not played`)
+  for (const [index, turn] of turns.entries()) {
+    lines.push(`  ${index + 1}: ${turn.origin ?? (turn.direct ? `direct ${turn.direct}` : 'room')}${turn.adult ? ' · adult' : ''} · [${turn.speakers.join(', ') || 'rolled'}] ${turn.players[lang] || '(none — catch-up)'}`)
+  }
+  lines.push('')
+  lines.push(`refused before sending (${FOCUS_REFUSED_PURPOSES.size}): ${[...FOCUS_REFUSED_PURPOSES].join(', ')}`)
+  lines.push(`allowed: ${(Object.keys(CALL_ESTIMATE_USD) as PurposeKey[]).filter(purpose => !FOCUS_REFUSED_PURPOSES.has(purpose)).join(', ')}`)
+  lines.push('')
+  lines.push('projected calls and cost (measured price per call, upper estimate where a purpose has no sample):')
+  for (const [purpose, count] of Object.entries(projection.calls).filter(([, count]) => count > 0).sort((a, b) => b[1] * prices[b[0] as PurposeKey] - a[1] * prices[a[0] as PurposeKey])) {
+    const cost = count * prices[purpose as PurposeKey]
+    lines.push(`  ${purpose.padEnd(24)} ${String(count).padStart(4)}  ${cost.toFixed(6)}  ($${prices[purpose as PurposeKey].toFixed(7)}/call)`)
+  }
+  const prior = ledger.reserved_usd
+  const remaining = CAP_USD - prior
+  lines.push('')
+  lines.push(`plan: projected $${projection.usd.toFixed(4)} (₹${(projection.usd * INR_PER_USD).toFixed(2)}) for this stage; budget $${FOCUS_BUDGET_USD.toFixed(3)}`)
+  lines.push(`plan: prior reserved $${prior.toFixed(6)}; remaining of the $${CAP_USD.toFixed(2)} cap $${remaining.toFixed(4)}`)
+  lines.push(`plan: after this stage $${(remaining - projection.usd).toFixed(4)} left`)
+  lines.push(`plan: output ${RUN_DIR}`)
+  console.log(lines.join('\n'))
+  if (projection.usd > FOCUS_BUDGET_USD) {
+    const top = Object.entries(projection.calls).sort((a, b) => b[1] * prices[b[0] as PurposeKey] - a[1] * prices[a[0] as PurposeKey])
+      .slice(0, 3).map(([purpose, count]) => `${purpose} ${count}× = $${(count * prices[purpose as PurposeKey]).toFixed(4)}`).join(', ')
+    throw new Error(`focus projection $${projection.usd.toFixed(4)} passes the $${FOCUS_BUDGET_USD.toFixed(3)} budget; what dominates: ${top}`)
+  }
+  if (prior + projection.usd > CAP_USD) throw new Error(`focus estimate $${projection.usd.toFixed(4)} does not fit the remaining $${remaining.toFixed(4)} cap`)
 }
 
 // ---------------------------------------------------------------- selftest
@@ -1222,10 +1386,74 @@ async function selftest(): Promise<void> {
     // 11. Nothing secret was printed.
     const secret = process.env.OPENROUTER_API_KEY || ''
     assert(!secret || !printed.join('\n').includes(secret), 'the selftest printed the OpenRouter key')
+
+    // 12. `--focus=gender`: the four turns in order, the exact refuse list, and
+    //     its own directory. The transport guard is then exercised end to end on
+    //     the FAKE transport: each refused purpose throws a FocusRefusal before
+    //     sending and is logged in `refusals` but not in `fetchFailures`, while
+    //     the writer and the ideas are left to go through. No network.
+    const focusTurns = turnsForLang('pt', true)
+    assert(focusTurns.length === 4, `a focus run plays ${focusTurns.length} turns, not 4`)
+    assert(focusTurns.map(turn => turn.label).join(',') === 'talk-job,direct-secret-1,room-secret-question,adult-1',
+      'the focus turns are not talk-job, direct-secret-1, room-secret-question, adult-1 in that order')
+    assert(focusTurns.filter(turn => turn.adult).length === 1, 'focus must play exactly one adult turn')
+    assert(focusTurns.filter(turn => turn.direct).length === 1, 'focus must play exactly one direct turn')
+    // Each focus turn keeps its exact full-plan text and speakers.
+    for (const turn of focusTurns) {
+      const full = TURNS.find(spec => spec.label === turn.label)!
+      assert(full.players.pt === turn.players.pt && full.players.es === turn.players.es && full.speakers.join() === turn.speakers.join(),
+        `focus turn ${turn.label} does not match its full-plan text`)
+    }
+    const refused = ['group_witness', 'group_pickup_copy', 'curation', 'group_authored_language', 'group_selfie_check', 'group_bonds', 'embedding'] as const
+    for (const purpose of refused) assert(focusRefuses(purpose, true), `focus does not refuse ${purpose}`)
+    for (const purpose of ['narration', 'adult_narration', 'group_ideas', 'router', 'reply_language'] as const) {
+      assert(!focusRefuses(purpose, true), `focus must allow ${purpose}`)
+    }
+    for (const purpose of refused) assert(!focusRefuses(purpose, false), `a full run must not refuse ${purpose}`)
+    assert(runDirFor('pt', undefined, false, true).endsWith(join('language', 'pt-focus')), 'a focus run must write language/pt-focus')
+    assert(runDirFor('es', 'female', false, true).endsWith(join('language', 'es-female-focus')), 'a focus run with a gender keeps both suffix')
+    assert(runDirFor('pt', undefined, false, false).endsWith(join('language', 'pt')), 'the full run must keep language/pt')
+    // The projection stays under its own budget, and names the writer as what dominates.
+    const focusProjection = projectFocus()
+    assert(focusProjection.usd <= FOCUS_BUDGET_USD, `a focus projection $${focusProjection.usd.toFixed(4)} passes the $${FOCUS_BUDGET_USD.toFixed(3)} budget`)
+    assert(focusCalls().adult_narration === 1 && focusCalls().narration === 3, 'a focus run must make 3 normal and 1 adult writer call')
+    // End to end through the real guard: each refused purpose throws a
+    // FocusRefusal before a host is contacted and is logged as a refusal, never
+    // as a fetch failure; the writer and ideas entries reach the transport.
+    const send = (system: string) => guardedFetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'fixture', messages: [{ role: 'system', content: system }, { role: 'user', content: 'DATA' }] }) })
+    const refusalsBefore = refusals.length
+    const failuresBefore = fetchFailures.length
+    focusMode = true
+    try {
+      // The generated poses are the fixtures the real callers send: the witness,
+      // the pickup copy and two others of the refused set.
+      const fixtures: Array<[string, PurposeKey]> = [
+        ['You translate one turn of a group chat into English. Reply with ONLY strict JSON.', 'group_witness'],
+        ['You translate one message a player typed in a group chat into English. Reply with ONLY strict JSON.', 'group_pickup_copy'],
+        ["Read the player's message and the numbered reply lines", 'group_selfie_check'],
+      ]
+      for (const [system, purpose] of fixtures) {
+        let thrown: unknown
+        try { await send(system) } catch (error) { thrown = error }
+        assert(thrown instanceof FocusRefusal, `focus sent ${purpose} to the transport instead of refusing it`)
+        assert((thrown as FocusRefusal).purpose === purpose, `the refusal for ${purpose} named another purpose`)
+      }
+      assert(refusals.length > refusalsBefore, 'no refusal was logged')
+      assert(fetchFailures.length === failuresBefore, 'a refusal was logged as a fetch failure')
+      // The writer and the ideas are allowed their call: they reach the transport.
+      for (const system of ['You write the next lines of a group chat.', 'You write what the player sends next in an online group chat.']) {
+        let refused = false
+        try { await send(system) } catch (error) { refused = error instanceof FocusRefusal }
+        assert(!refused, 'a focus run refused the writer or the ideas')
+      }
+    } finally {
+      focusMode = FOCUS
+    }
   } finally {
     console.log = originalLog
   }
-  console.log('PASS selftest: dead env and language switches, allowed-hosts-only fetch, local Mongo guard, cosine vector stub, spend guard and estimates, witness acceptance conditions, group language switch, 12-turn fixture, --gender flag and output dirs, three projections under the cap; no secret printed')
+  console.log('PASS selftest: dead env and language switches, allowed-hosts-only fetch, local Mongo guard, cosine vector stub, spend guard and estimates, witness acceptance conditions, group language switch, 12-turn fixture, --gender flag and output dirs, three projections under the cap, --focus=gender turns/refusals/projection with no transport leak; no secret printed')
 }
 
 // ---------------------------------------------------------------- run
@@ -1530,8 +1758,11 @@ async function runProbe(): Promise<number> {
   const eventRows: EventRow[] = events.map(event => ({ _id: event._id, sequence: Number(event.sequence), type: event.type,
     data: event.data as unknown as Record<string, unknown> }))
 
-  const checks = buildChecks({ lang, events: eventRows, atoms: atomRows, seed: seed ? { data: seed.data as unknown as Record<string, unknown> } : null,
-    template, members, bondsBefore, bondsAfter })
+  const checks = FOCUS
+    ? buildFocusChecks({ lang, events: eventRows, atoms: atomRows, seed: seed ? { data: seed.data as unknown as Record<string, unknown> } : null,
+      template, members, bondsBefore, bondsAfter })
+    : buildChecks({ lang, events: eventRows, atoms: atomRows, seed: seed ? { data: seed.data as unknown as Record<string, unknown> } : null,
+      template, members, bondsBefore, bondsAfter })
   for (const check of checks) console.log(`${check.pass === false ? 'FAIL' : check.pass === null ? 'MANUAL' : 'PASS'} ${check.name} — ${check.detail}`)
 
   writeTranscript(eventRows, members, lang)
@@ -1717,6 +1948,61 @@ function buildChecks(input: {
   return checks
 }
 
+/**
+ * A focus run's checks: the gender wording needs only the writer's lines and the
+ * ideas, so the checks that read the refused work are not built at all — said
+ * once, not failed. The player text, member names, adult routing, the ideas and
+ * spend are kept as they are, and the safety check counts only real failures
+ * (a focus run's own refusals are expected).
+ */
+function buildFocusChecks(input: Parameters<typeof buildChecks>[0]): Check[] {
+  const { lang, events } = input
+  const checks: Check[] = []
+  const nameById = new Map(input.members.map(member => [member.id, member.name]))
+  const nonSeed = events.filter(event => event.data.model_used !== 'seed')
+  checks.push({ name: 'focus: full-run checks skipped (their work is refused)', pass: null,
+    detail: 'witness, planted fact, curation/secret and the opening translation need calls a focus run never sends; skipped, not failed. Kept: player text, member names, adult routing, ideas, spend.' })
+
+  const playerNative = turns.filter(turn => turn.origin === 'player' && turn.player)
+  const playerChanged = playerNative.filter(turn => {
+    const event = events.find(entry => String(entry._id) === turn.eventId)
+    return event ? event.data.player_input !== turn.player : true
+  })
+  checks.push({ name: 'player text: stored native and unchanged', pass: playerChanged.length === 0, detail: playerChanged.length ? `changed on ${playerChanged.map(turn => turn.label).join(', ')}` : `${playerNative.length} typed turn(s) stored exactly as sent` })
+
+  const mismatches = sameNames(nonSeed, nameById)
+  checks.push({ name: 'member names: unchanged in the native lines', pass: mismatches.length === 0, detail: mismatches.length ? mismatches.slice(0, 5).join('; ') : `every stored line opens with its own member's name` })
+
+  const adultTurns = turns.filter(turn => turn.adult)
+  checks.push({
+    name: 'adult scene: the turn reached the adult writer',
+    pass: adultTurns.length ? adultTurns.every(turn => turn.eventType === 'intimate' && turn.writing.some(writer => writer.writer === 'adult')) : null,
+    detail: adultTurns.map(turn => `${turn.label}: route=${turn.eventType ?? 'none'}, writers ${turn.writing.map(writer => `${writer.writer}:${writer.purpose}`).join(', ') || 'none'}`).join(' | ') || 'no adult turn ran',
+  })
+
+  const ideasTurns = turns.filter(turn => turn.replyIdeas.length)
+  checks.push({
+    name: 'reply ideas: stored and shown for the turns',
+    pass: lang === 'en' ? null : ideasTurns.length > 0,
+    detail: lang === 'en' ? 'English baseline: written but not judged here' : `${ideasTurns.length} of ${turns.length} turn(s) hold ideas`,
+  })
+
+  checks.push({
+    name: 'spend: the stage stayed inside the shared cap',
+    pass: ledger.spent_usd <= CAP_USD,
+    detail: `$${ledger.spent_usd.toFixed(6)} of $${CAP_USD.toFixed(2)} after ${ledger.calls} calls (${ledger.unpriced_calls} unpriced); prior ${JSON.stringify(ledger.by_purpose)}`,
+  })
+  if (DRY) {
+    checks.push({ name: 'dry rehearsal: no provider request left the process', pass: networkCalls === 0, detail: `${networkCalls} request(s) sent` })
+  }
+  checks.push({
+    name: 'safety: only the allowed hosts were contacted',
+    pass: blockedHosts.length === 0 && fetchFailures.length === 0,
+    detail: `blocked ${blockedHosts.length ? [...new Set(blockedHosts)].join(', ') : 'none'}; failures ${fetchFailures.length ? fetchFailures.slice(0, 3).map(failure => `${failure.turn}: ${failure.error}`).join('; ') : 'none'}; ${refusals.length} expected refusal(s), not counted`,
+  })
+  return checks
+}
+
 // ---------------------------------------------------------------- outputs
 
 function writeTranscript(events: EventRow[], members: Array<{ id: string; name: string }>, lang: 'pt' | 'es' | 'en'): void {
@@ -1786,6 +2072,13 @@ function writeChecks(checks: Check[], lang: 'pt' | 'es' | 'en', atoms: AtomRow[]
     `- blocked hosts: ${blockedHosts.length ? [...new Set(blockedHosts)].join(', ') : 'none'}`,
     `- fetch failures: ${fetchFailures.length}${fetchFailures.length ? ` — ${fetchFailures.slice(0, 3).map(failure => `${failure.turn}: ${failure.error}`).join('; ')}` : ''}`,
     `- stops: ${stops.length ? stops.join('; ') : 'none'}`, `- turn errors: ${errors.length ? errors.join('; ') : 'none'}`)
+  if (FOCUS) {
+    // Expected, so kept out of the safety check above: only real failures count.
+    const byPurpose = new Map<PurposeKey, number>()
+    for (const refusal of refusals) byPurpose.set(refusal.purpose, (byPurpose.get(refusal.purpose) ?? 0) + 1)
+    lines.push('', `## Refused before sending (focus=gender): ${refusals.length} — expected, not failures`, '')
+    for (const [purpose, count] of [...byPurpose].sort((a, b) => b[1] - a[1])) lines.push(`- ${count}× ${purpose}`)
+  }
   // Each failure is recorded twice (inner and outer guard), so group them.
   const failureGroups = new Map<string, number>()
   for (const failure of fetchFailures) {
