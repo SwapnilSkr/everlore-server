@@ -42,6 +42,8 @@ import { SIGNAL_THRESHOLD } from '../worker/lib/nsfw-classifier'
 const ALL = ['pt', 'es']
 const PT = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ALL, ALL) as ReplyLanguageEntry
 const ES = effectiveGroupReplyLanguage({ reply_language: 'es' }, ALL, ALL) as ReplyLanguageEntry
+/** An entry as authored before `variety` existed: a language name and nothing more. */
+const NO_VARIETY: ReplyLanguageEntry = { code: 'es', name: 'Spanish', label: 'Español' }
 
 let pass = 0
 let fail = 0
@@ -129,15 +131,22 @@ await check('rule: static prompts are byte-identical and never carry it', () => 
   for (const prompt of [staticGroup, addressed, direct]) assert.ok(!prompt.includes('REPLY LANGUAGE'))
 })
 
-await check("rule: names the chat's language and keeps the Name: message format", () => {
-  assert.equal(groupReplyLanguageRule(PT), 'REPLY LANGUAGE (hard rule): write every message in Brazilian Portuguese, the way people really text in Brazilian Portuguese. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
-  assert.equal(groupReplyLanguageRule(ES), 'REPLY LANGUAGE (hard rule): write every message in Spanish, the way people really text in Spanish. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
-  for (const rule of [groupReplyLanguageRule(PT), groupReplyLanguageRule(ES)]) {
+await check("rule: names the chat's language, its variety and the Name: message format", () => {
+  assert.equal(groupReplyLanguageRule(PT), 'REPLY LANGUAGE (hard rule): write every message in Brazilian Portuguese, the way people really text in Brazilian Portuguese. Use Brazilian Portuguese: address the player as "você", never "tu" or its verb forms. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
+  assert.equal(groupReplyLanguageRule(ES), 'REPLY LANGUAGE (hard rule): write every message in Spanish, the way people really text in Spanish. Use Latin American Spanish: "ustedes" for the plural, never "vosotros" or its verb forms. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
+  for (const entry of [PT, ES]) {
+    const rule = groupReplyLanguageRule(entry)
+    // (a) the registry's own variety reaches the writer rule, never a copy of it.
+    assert.ok(entry.variety && rule.includes(entry.variety), `${entry.code} must name the registry variety`)
     assert.ok(rule.includes('"Name: message"'))
     assert.ok(rule.includes('never translated'))
   }
   // No technical copy: the rule names the language and the people, nothing internal.
   assert.ok(!/flag|model|AI\b/.test(groupReplyLanguageRule(PT)))
+})
+
+await check('rule: an entry without a variety gives the exact text it gave before', () => {
+  assert.equal(groupReplyLanguageRule(NO_VARIETY), 'REPLY LANGUAGE (hard rule): write every message in Spanish, the way people really text in Spanish. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
 })
 
 await check("rule: every writer call gets the turn's language", async () => {
@@ -593,13 +602,19 @@ await check('ideas: English request and output are byte-identical', () => {
   assert.notDeepEqual(GROUP_IDEAS_PAIRS_SCHEMA, GROUP_IDEAS_SCHEMA)
 })
 
-await check('ideas: the pairs instruction names the language and the shape', () => {
+await check('ideas: the pairs instruction names the language, its variety and the shape', () => {
   for (const entry of [PT, ES]) {
     const line = groupIdeasPairsInstruction(entry)
-    assert.ok(line.includes(entry.name))
+    assert.ok(line.includes(`This chat writes in ${entry.name}`), `${entry.code} must name the language in the lead`)
+    // (b) the registry's own variety reaches the ideas request, never a copy of it.
+    assert.ok(entry.variety && line.includes(entry.variety), `${entry.code} must name the registry variety`)
     assert.ok(line.includes('{"ideas":[{"en":'))
     assert.ok(line.includes('"local"'))
   }
+})
+
+await check('ideas: an entry without a variety gives the exact text it gave before', () => {
+  assert.equal(groupIdeasPairsInstruction(NO_VARIETY), 'This chat writes in Spanish: return every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in Spanish"}]}, instead of plain strings.')
 })
 
 await check('ideas: the turn hands its settled language to the call', async () => {
@@ -861,8 +876,10 @@ async function runBites() {
       edits: [[prompt, 'if (input.replyLanguageRule) parts.push(input.replyLanguageRule)', "parts.push(input.replyLanguageRule ?? '')"]] },
     { name: 'rule: the static group prompt moves', check: 'rule: static prompts are byte-identical and never carry it',
       edits: [[prompt, 'if (input.members.some(member => member.group.gender)) parts.push(MEMBER_BODY_RULE)\n  return parts.join(\'\\n\\n\')', "if (input.members.some(member => member.group.gender)) parts.push(MEMBER_BODY_RULE)\n  return parts.join('\\n')"]] },
-    { name: 'rule: the language name is lost', check: "rule: names the chat's language and keeps the Name: message format",
+    { name: 'rule: the language name is lost', check: "rule: names the chat's language, its variety and the Name: message format",
       edits: [[replyLanguage, 'write every message in ${entry.name}', 'write every message in English']] },
+    { name: 'rule: the region is dropped', check: "rule: names the chat's language, its variety and the Name: message format",
+      edits: [[replyLanguage, 'text in ${entry.name}.${variety} The example', 'text in ${entry.name}. The example']] },
     { name: 'rule: the writer never gets it', check: "rule: every writer call gets the turn's language",
       edits: [[processor, 'replyLanguageRule: turnGroupLanguage ? groupReplyLanguageRule(turnGroupLanguage) : undefined,', 'replyLanguageRule: undefined,']] },
     { name: 'rule: the heat rule is dropped', check: 'rule: the adult heat rule is not weakened',
@@ -909,8 +926,10 @@ async function runBites() {
       edits: [[ideas, 'if (length(en) > GROUP_IDEA_MAX_CHARS || length(local) > GROUP_IDEA_MAX_CHARS) continue', 'if (false) continue']] },
     { name: 'ideas: the English prompt changes', check: 'ideas: English request and output are byte-identical',
       edits: [[ideas, 'You write what the player sends next in an online group chat.', 'You write what the player sends next in an online group chat!']] },
-    { name: 'ideas: the pairs line loses the language', check: 'ideas: the pairs instruction names the language and the shape',
+    { name: 'ideas: the pairs line loses the language', check: 'ideas: the pairs instruction names the language, its variety and the shape',
       edits: [[ideas, '${entry.name}', '${entry.code}']] },
+    { name: 'ideas: the pairs line loses the region', check: 'ideas: the pairs instruction names the language, its variety and the shape',
+      edits: [[ideas, 'This chat writes in ${entry.name}. Use ${entry.variety}. Return', 'This chat writes in ${entry.name}. Return']] },
     { name: 'ideas: the settled language is dropped', check: 'ideas: the turn hands its settled language to the call',
       edits: [[processor, 'noteGroupIdeaLanguage(event, turnGroupLanguage)', 'noteGroupIdeaLanguage(event, undefined)']] },
     { name: 'identity: a group audit pin moves', check: "identity: the group-chat audit's English pins are unchanged",

@@ -119,10 +119,13 @@ export function replyLanguageRule(entry: ReplyLanguageEntry): string {
 /**
  * The one instruction every group writer gets, as the last paragraph of its
  * dynamic message, so the cached static prompt stays byte-identical. It names
- * the chat's language and nothing else: the heat and adult rules still apply.
+ * the chat's language and, when the registry authors one, its variety; the heat
+ * and adult rules still apply. An entry without a `variety` gives the text it
+ * gave before the field existed.
  */
 export function groupReplyLanguageRule(entry: ReplyLanguageEntry): string {
-  return `REPLY LANGUAGE (hard rule): write every message in ${entry.name}, the way people really text in ${entry.name}. The example lines above show each person's voice, not the language. Keep every person's and place's name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.`
+  const variety = entry.variety ? ` Use ${entry.variety}.` : ''
+  return `REPLY LANGUAGE (hard rule): write every message in ${entry.name}, the way people really text in ${entry.name}.${variety} The example lines above show each person's voice, not the language. Keep every person's and place's name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.`
 }
 
 /**

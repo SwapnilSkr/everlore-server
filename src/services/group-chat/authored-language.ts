@@ -76,13 +76,14 @@ export interface AuthoredMember {
 }
 
 /**
- * Bumped when the prompt below changes (the batch prompt is version 3: items can
- * carry a `subject` and the rule names it). From version 3 on, a genderless
- * member rendering made by the old prompt is never served: the key includes the
- * version. Kept honest by the paired entry in `world-derivations.service.ts`,
- * exactly as the opening's own version is.
+ * Bumped when the prompt below changes (the batch prompt is version 4: the
+ * request names the registry entry's `variety`, so Brazilian Portuguese and
+ * Latin American Spanish are asked for, not just the language name). From
+ * version 4 on, a card or opening rendering made without the variety is never
+ * served: the key includes the version. Kept honest by the paired entry in
+ * `world-derivations.service.ts`, exactly as the opening's own version is.
  */
-export const GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION = 3
+export const GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION = 4
 
 /** The whole translation, retry included, must fit in this budget. */
 export const GROUP_AUTHORED_LANGUAGE_TIMEOUT_MS = 8_000
@@ -194,6 +195,7 @@ function instructions(entry: ReplyLanguageEntry, people: readonly string[]): str
     AUTHORED_LANGUAGE_PROMPT,
     '',
     `REQUESTED LANGUAGE: ${entry.name}`,
+    ...(entry.variety ? [`VARIETY (use it in every item): Use ${entry.variety}.`] : []),
     ...AUTHORED_LANGUAGE_RULES,
   ]
   if (people.length) lines.push('', `PEOPLE (spell exactly): ${people.join(', ')}`)

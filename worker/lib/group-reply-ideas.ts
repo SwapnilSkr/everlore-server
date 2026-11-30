@@ -48,10 +48,15 @@ export const GROUP_IDEAS_PAIRS_SCHEMA: object = {
 
 /**
  * One line added to the ideas request for a non-English chat (the adult writer
- * takes no schema, so it reads the shape here). English never sees it.
+ * takes no schema, so it reads the shape here). English never sees it. The
+ * registry's variety is named when the entry authors one; without one the line
+ * is byte-identical to what it said before the field existed.
  */
 export function groupIdeasPairsInstruction(entry: ReplyLanguageEntry): string {
-  return `This chat writes in ${entry.name}: return every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in ${entry.name}"}]}, instead of plain strings.`
+  const lead = entry.variety
+    ? `This chat writes in ${entry.name}. Use ${entry.variety}. Return`
+    : `This chat writes in ${entry.name}: return`
+  return `${lead} every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in ${entry.name}"}]}, instead of plain strings.`
 }
 
 /** Names and words only: the writer is given and returns no id. */

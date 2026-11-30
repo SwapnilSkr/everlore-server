@@ -700,9 +700,30 @@ await check('B one structured batch call at temperature 0 on the witness model, 
   assert.equal(call.structured, true)
   assert.ok(call.timeoutMs > 0 && call.timeoutMs <= 8000, `8 s budget: ${call.timeoutMs}`)
   assert.ok(call.messages[1].content.includes(EN_DESCRIPTION), 'the authored text is sent')
-  assert.ok(call.messages[0].content.includes('Brazilian Portuguese'), 'the language is named')
+  assert.ok(call.messages[0].content.includes('REQUESTED LANGUAGE: Brazilian Portuguese'), 'the language is named')
   assert.ok(call.messages[0].content.includes('Elena') && call.messages[0].content.includes('Jess'), 'the names are sent')
   assert.ok(call.messages[0].content.includes('same length and the same order'), 'the batch contract is stated')
+})
+
+await check('B the request names the language’s registry variety, and only when it has one', async () => {
+  resetWorld()
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  scriptFor('pt')
+  await svc.translateAuthored({ entry: pt, text: EN_DESCRIPTION })
+  const withVariety = callsOf('group_authored_language')[0].messages[0].content
+  // (d) the registry's own variety reaches the translator, never a copy of it.
+  assert.ok(pt.variety && withVariety.includes(pt.variety), 'the pt variety is sent')
+  assert.ok(withVariety.includes(`VARIETY (use it in every item): Use ${pt.variety}.`), 'the variety is its own instruction line')
+
+  // An entry authored without a variety gets the prompt it got before: the same
+  // text with only the variety line left out.
+  resetWorld()
+  const plain = { code: 'pt', name: 'Brazilian Portuguese', label: 'Português' }
+  scriptFor('pt')
+  await svc.translateAuthored({ entry: plain, text: EN_DESCRIPTION })
+  const without = callsOf('group_authored_language')[0].messages[0].content
+  assert.equal(without, withVariety.replace(`\nVARIETY (use it in every item): Use ${pt.variety}.`, ''))
+  assert.ok(!without.includes('VARIETY'), 'no variety line without a registry variety')
 })
 
 await check('B several texts are ONE call and one row per accepted item', async () => {
@@ -1321,9 +1342,21 @@ await check('G an ungendered text\'s cache input carries no gender segment', asy
   await svc.translateAuthored({ entry: pt, text: EN_DESCRIPTION })
   const row = coll('world_derivations').rows[0]
   const digest = createHash('sha256').update(`${pt.code}\n${EN_DESCRIPTION}`, 'utf8').digest('hex')
-  assert.equal(svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION, 3, 'the prompt version is bumped so stale genderless member renderings are not served')
   assert.equal(row._id, `group_authored_language:${svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION}:${digest}`, 'the ungendered input is exactly code + text')
   assert.notEqual(svc.cacheInput(pt, EN_DESCRIPTION, 'female'), svc.cacheInput(pt, EN_DESCRIPTION), 'a gendered input differs from the ungendered one')
+})
+
+await check('G the prompt version is 4 and the cache key changes with it', async () => {
+  resetWorld()
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  scriptFor('pt')
+  await svc.translateAuthored({ entry: pt, text: EN_DESCRIPTION })
+  const row = coll('world_derivations').rows[0]
+  const digest = createHash('sha256').update(`${pt.code}\n${EN_DESCRIPTION}`, 'utf8').digest('hex')
+  // (e) stored card and opening renderings made without the variety are remade.
+  assert.equal(svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION, 4, 'the prompt version is 4')
+  assert.equal(row._id, `group_authored_language:4:${digest}`, 'the stored key carries version 4')
+  assert.notEqual(row._id, `group_authored_language:3:${digest}`, 'a version-3 key is never served for the new prompt')
 })
 
 await check('G the read path finds what the fill stored for each member (real fill → real read)', async () => {
@@ -1440,6 +1473,12 @@ async function runBites() {
       edits: [[svcFile,
         "    const key = itemKey(item)\n    if (seen.has(key)) continue\n    seen.add(key)\n    distinct.push(item)",
         "    if (seen.has(item.text)) continue\n    seen.add(item.text)\n    distinct.push(item)"]] },
+    // The dialect (§8): the request names the registry's variety, and stored
+    // renderings made without it are remade by the version bump.
+    { name: '44 the translator drops the variety', check: 'B the request names the language’s registry variety, and only when it has one',
+      edits: [[svcFile, '...(entry.variety ? [`VARIETY (use it in every item): Use ${entry.variety}.`] : []),', '...([]),']] },
+    { name: '45 the prompt version stays at 3', check: 'G the prompt version is 4 and the cache key changes with it',
+      edits: [[svcFile, 'export const GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION = 4', 'export const GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION = 3']] },
     // The settings rewrite (§8): each mutation breaks one guard or one write the
     // new behaviour rests on.
     { name: '18 a language change never rewrites the opening', check: 'D settings en→pt: the seed event and group_context are rewritten in pt, witness is the authored English',
