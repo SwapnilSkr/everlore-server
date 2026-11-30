@@ -38,6 +38,7 @@
  *   bun --no-env-file run scripts/group-authored-language-audit.ts --bites
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mock } from 'bun:test'
 import { ObjectId } from 'mongodb'
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
@@ -75,17 +76,31 @@ const ES_TRANSLATIONS: Record<string, string> = {
   [OPENING_TEXT]: ES_OPENING_LINE,
 }
 
-/** The texts a batch request carries (the JSON array between the DATA markers). */
-function textsFromRequest(messages: Array<{ content: string }> | undefined): string[] {
+/** The items a batch request carries (the JSON array between the DATA markers).
+ *  An ungendered item is a plain string; a member's own text is `{ text, subject }` (§8). */
+function itemsFromRequest(messages: Array<{ content: string }> | undefined): Array<{ text: string; subject?: string }> {
   const user = String(messages?.[1]?.content ?? '')
   const match = user.match(/<authored>\n([\s\S]*)\n<\/authored>/)
   if (!match) return []
   try {
     const parsed: unknown = JSON.parse(match[1])
-    return Array.isArray(parsed) ? parsed.map((text) => String(text)) : []
+    if (!Array.isArray(parsed)) return []
+    return parsed.map((entry) => {
+      if (typeof entry === 'string') return { text: entry }
+      const fields = entry as { text?: unknown; subject?: unknown }
+      return {
+        text: String(fields?.text ?? ''),
+        ...(typeof fields?.subject === 'string' ? { subject: fields.subject } : {}),
+      }
+    })
   } catch {
     return []
   }
+}
+
+/** The texts a batch request carries, whatever an item's shape. */
+function textsFromRequest(messages: Array<{ content: string }> | undefined): string[] {
+  return itemsFromRequest(messages).map((item) => item.text)
 }
 
 /** One item per text, in order, the same length — what the batch prompt asks. */
@@ -93,6 +108,23 @@ function answerFor(texts: readonly string[], lang: 'pt' | 'es'): { content: stri
   const map = lang === 'es' ? ES_TRANSLATIONS : PT_TRANSLATIONS
   return {
     content: JSON.stringify({ items: texts.map((text) => ({ written_in: 'en', text: map[text] ?? text })) }),
+  }
+}
+
+// ── subject gender (§8): one English role, two authored genders ─────────────
+const EN_GENDERED_ROLE = 'Detective'
+const PT_FEMALE_ROLE = 'Inspetora'
+const PT_MALE_ROLE = 'Inspetor'
+/** The rendering follows the item's subject: the same role for a woman and a
+ *  man must come back as two different words, as a real translator would. */
+function genderAnswer(items: ReadonlyArray<{ text: string; subject?: string }>): { content: string } {
+  return {
+    content: JSON.stringify({ items: items.map(({ text, subject }) => {
+      let rendered = PT_TRANSLATIONS[text] ?? text
+      if (text === EN_GENDERED_ROLE && subject === 'a woman') rendered = PT_FEMALE_ROLE
+      if (text === EN_GENDERED_ROLE && subject === 'a man') rendered = PT_MALE_ROLE
+      return { written_in: 'en', text: rendered }
+    }) }),
   }
 }
 
@@ -412,7 +444,12 @@ mock.module('../src/services/world-warm.service', () => ({}))
 // The §9 frame checks drive the real socket handler and the real create route.
 // The modules those files load but never touch on these paths are stubbed so the
 // audit stays offline and the real generation/queue/push stacks never load.
-mock.module('../src/services/generation.service', () => ({ generationService: { loadInstance: async () => loadState } }))
+mock.module('../src/services/generation.service', () => ({
+  generationService: { loadInstance: async () => loadState },
+  // play-ws imports this beside the service; the load path never calls it.
+  groupChatDispatchFields: (payload: { from_idea?: unknown } | undefined) =>
+    payload?.from_idea === undefined ? {} : { fromIdea: payload.from_idea },
+}))
 mock.module('../src/services/billing.service', () => ({ billingService: {} }))
 mock.module('../src/services/auth.service', () => ({ authService: { getLiveAccess: async () => ({ tier: 'free', account_status: 'active' }) } }))
 mock.module('../src/services/notifications.service', () => ({
@@ -1235,6 +1272,83 @@ await check('F create: with the group switch off the frame carries no language p
   }
 })
 
+// ── G. subject gender (§8): a member's own texts follow that member ──────────
+await check('G a member text is requested with its member\'s subject gender, a description without one', async () => {
+  resetWorld()
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  setScript('group_authored_language', () => genderAnswer(itemsFromRequest(calls.at(-1)?.messages ?? [])))
+  await svc.translateGroupAuthored({
+    entry: pt,
+    description: EN_DESCRIPTION,
+    seedCast: [
+      { name: 'Hulda', role: EN_GENDERED_ROLE, group: { gender: 'female' } },
+      { name: 'Salko', role: EN_GENDERED_ROLE, group: { gender: 'male' } },
+    ],
+  })
+  const call = callsOf('group_authored_language')[0]
+  const items = itemsFromRequest(call.messages)
+  const description = items.find((item) => item.text === EN_DESCRIPTION)
+  assert.ok(description && description.subject === undefined, 'the description carries no subject')
+  assert.equal(items.filter((item) => item.text === EN_GENDERED_ROLE && item.subject === 'a woman').length, 1, 'the woman\'s role asks for a woman')
+  assert.equal(items.filter((item) => item.text === EN_GENDERED_ROLE && item.subject === 'a man').length, 1, 'the man\'s role asks for a man')
+  assert.ok(call.messages[0].content.includes('grammatical gender'), 'the rule names the subject gender')
+})
+
+await check('G the same role for a woman and a man is two cache keys and two renderings', async () => {
+  resetWorld()
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  setScript('group_authored_language', () => genderAnswer(itemsFromRequest(calls.at(-1)?.messages ?? [])))
+  // Three members, two women and one man, all with the same role: the two women
+  // are one item, the man is another.
+  await svc.translateGroupAuthored({
+    entry: pt,
+    seedCast: [
+      { name: 'Hulda', role: EN_GENDERED_ROLE, group: { gender: 'female' } },
+      { name: 'Salko', role: EN_GENDERED_ROLE, group: { gender: 'male' } },
+      { name: 'Mira', role: EN_GENDERED_ROLE, group: { gender: 'female' } },
+    ],
+  })
+  const roleRows = coll('world_derivations').rows.filter((row) => row.value.text === PT_FEMALE_ROLE || row.value.text === PT_MALE_ROLE)
+  assert.equal(roleRows.length, 2, 'two genders are two keys; the second woman shares the first')
+  assert.equal(await svc.localizedAuthoredText({ entry: pt, text: EN_GENDERED_ROLE, gender: 'female' }), PT_FEMALE_ROLE, 'the woman reads her own rendering')
+  assert.equal(await svc.localizedAuthoredText({ entry: pt, text: EN_GENDERED_ROLE, gender: 'male' }), PT_MALE_ROLE, 'the man reads his own rendering')
+})
+
+await check('G an ungendered text\'s cache input carries no gender segment', async () => {
+  resetWorld()
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  setScript('group_authored_language', () => answerFor(textsFromRequest(calls.at(-1)?.messages ?? []), 'pt'))
+  await svc.translateAuthored({ entry: pt, text: EN_DESCRIPTION })
+  const row = coll('world_derivations').rows[0]
+  const digest = createHash('sha256').update(`${pt.code}\n${EN_DESCRIPTION}`, 'utf8').digest('hex')
+  assert.equal(svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION, 3, 'the prompt version is bumped so stale genderless member renderings are not served')
+  assert.equal(row._id, `group_authored_language:${svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION}:${digest}`, 'the ungendered input is exactly code + text')
+  assert.notEqual(svc.cacheInput(pt, EN_DESCRIPTION, 'female'), svc.cacheInput(pt, EN_DESCRIPTION), 'a gendered input differs from the ungendered one')
+})
+
+await check('G the read path finds what the fill stored for each member (real fill → real read)', async () => {
+  const tpl = groupTemplate({
+    seed_cast: [
+      { name: 'Hulda', role: EN_GENDERED_ROLE, group: { age: 41, gender: 'female', talkativeness: 4, speech: 'Dry.', wants: 'Sleep.', start_bond: 'acquaintance' } },
+      { name: 'Salko', role: EN_GENDERED_ROLE, group: { age: 44, gender: 'male', talkativeness: 4, speech: 'Dry.', wants: 'Sleep.', start_bond: 'acquaintance' } },
+    ],
+  })
+  resetWorld({ template: tpl })
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  setScript('group_authored_language', () => genderAnswer(itemsFromRequest(calls.at(-1)?.messages ?? [])))
+  // The fill the seed and the settings route write.
+  await svc.translateGroupAuthored({ entry: pt, description: tpl.description, seedCast: tpl.seed_cast })
+  // The read the load does, with the member's identity only (no gender on the card).
+  const characters = [
+    { canonical_name: 'Hulda', role: EN_GENDERED_ROLE },
+    { canonical_name: 'Salko', role: EN_GENDERED_ROLE },
+  ]
+  const localized = await svc.localizeGroupPayload({ template: tpl as never, characters, entry: pt })
+  const cards = localized.characters ?? []
+  assert.equal(cards[0].role, PT_FEMALE_ROLE, 'the woman\'s card reads her own rendering')
+  assert.equal(cards[1].role, PT_MALE_ROLE, 'the man\'s card reads his own rendering')
+})
+
 if (fail > 0) {
   console.log(`\ngroup authored language audit: ${pass} passed, ${fail} failed`)
   process.exit(1)
@@ -1262,13 +1376,13 @@ async function runBites() {
 
   const mutations: Mutation[] = [
     { name: '1 a read waits for a model', check: 'A reading is cache-first: a stored rendering wins, a miss is the authored text',
-      edits: [[svcFile, '  const stored = (await cachedAuthoredText(params.entry, text)) ?? text', '  const stored = await translateAuthored({ entry: params.entry, text })']] },
+      edits: [[svcFile, "  const stored = (await cachedAuthoredText(params.entry, text, params.gender))\n    ?? (params.gender ? await cachedAuthoredText(params.entry, text) : undefined)\n    ?? text", '  const stored = await translateAuthored({ entry: params.entry, text })']] },
     { name: '2 the requested language is not sent', check: 'B one structured batch call at temperature 0 on the witness model, 8 s budget',
       edits: [[svcFile, '`REQUESTED LANGUAGE: ${entry.name}`', '`REQUESTED LANGUAGE: English`']] },
     { name: '3 a blank answer is accepted', check: 'B a blank answer is refused and the authored text is kept',
-      edits: [[svcFile, "{ player: '', prose: texts[index] },", "{ player: '', prose: '' },"]] },
+      edits: [[svcFile, "{ player: '', prose: items[index].text },", "{ player: '', prose: '' },"]] },
     { name: '4 the cache key ignores the language', check: 'A reading is cache-first: a stored rendering wins, a miss is the authored text',
-      edits: [[svcFile, 'return `${entry.code}\\n${text}`', 'return text']] },
+      edits: [[svcFile, 'return gender ? `${entry.code}\\n${gender}\\n${text}` : `${entry.code}\\n${text}`', 'return gender ? `${gender}\\n${text}` : text']] },
     { name: '5 the seed does not translate the opening', check: "C create: the opening is shown in the chat's language, witness is the authored English",
       edits: [[instanceFile, '  const translated = await translateAuthoredTexts({ entry, texts: authored.map(line => line.text), people })', '  const translated = new Map<string, string>()']] },
     { name: '6 the witness is the shown text, not the authored English', check: "C create: the opening is shown in the chat's language, witness is the authored English",
@@ -1290,28 +1404,42 @@ async function runBites() {
     { name: '13 the settings route awaits the fill', check: 'D settings: the opening rewrite returns before the description/roles fill',
       edits: [[instanceServiceFile, '        runAuthoredBackground(warmGroupAuthored(result, groupNext))', '        await warmGroupAuthored(result, groupNext)']] },
     { name: '14 a wrong-length answer is accepted', check: 'C a wrong-length answer at create caches nothing',
-      edits: [[svcFile, "if (!Array.isArray(rawItems) || rawItems.length !== texts.length) return { reason: 'length' }", "if (!Array.isArray(rawItems)) return { reason: 'length' }"]] },
+      edits: [[svcFile, "if (!Array.isArray(rawItems) || rawItems.length !== items.length) return { reason: 'length' }", "if (!Array.isArray(rawItems)) return { reason: 'length' }"]] },
     { name: '15 an English re-seed shows the template lines', check: "E an English re-seed keeps the save's own group_context opening lines",
       edits: [[instanceFile, 'ai_response: group_context.opening_lines.map(line =>', 'ai_response: authoredLines.map(line =>']] },
     { name: '16 the fill goes back to one call per text', check: 'C a fresh create makes exactly two calls; the same template again makes none',
-      edits: [[svcFile, '  await translateAuthoredTexts({ entry, texts: [...texts], people }, params.deps ?? {})', '  await Promise.all([...texts].map((text) => translateAuthored({ entry, text, people }, params.deps ?? {})))']] },
+      edits: [[svcFile, '  await translateAuthoredItems({ entry, items, people }, params.deps ?? {})', '  await Promise.all(items.map((item) => translateAuthored({ entry, text: item.text, people }, params.deps ?? {})))']] },
     { name: '17 a cached text is asked again', check: 'C a fresh create makes exactly two calls; the same template again makes none',
-      edits: [[svcFile, '      if (hit !== undefined) shown.set(text, hit)', '      if (false && hit !== undefined) shown.set(text, hit)']] },
+      edits: [[svcFile, '      if (hit !== undefined) shown.set(itemKey(item), hit)', '      if (false && hit !== undefined) shown.set(itemKey(item), hit)']] },
     // The chunking (§8): each mutation sends the batch another way than in
     // parallel chunks, which is exactly what timed out on the live card.
     { name: '30 the chunks are sent one after another', check: 'B 41 texts go out as ceil(41/8) = 6 calls, ALL before any answer arrives',
       edits: [
-        [svcFile, '    await Promise.all(chunkTexts(missing, GROUP_AUTHORED_LANGUAGE_CHUNK).map(async (chunk) => {', '    for (const chunk of chunkTexts(missing, GROUP_AUTHORED_LANGUAGE_CHUNK)) {'],
-        [svcFile, '        await storeAuthored(entry, text, translation)\n      }))\n    }))', '        await storeAuthored(entry, text, translation)\n      }))\n    }'],
+        [svcFile, '    await Promise.all(chunkItems(missing, GROUP_AUTHORED_LANGUAGE_CHUNK).map(async (chunk) => {', '    for (const chunk of chunkItems(missing, GROUP_AUTHORED_LANGUAGE_CHUNK)) {'],
+        [svcFile, '        await storeAuthored(entry, item, translation)\n      }))\n    }))', '        await storeAuthored(entry, item, translation)\n      }))\n    }'],
       ] },
     { name: '31 a failed chunk drops the whole batch', check: 'B one chunk timing out keeps the others and leaves only its own texts authored, logged once',
       edits: [[svcFile, '      const accepted = await renderAuthored(chunk, entry, people, deps)', '      const accepted = await renderAuthored(missing, entry, people, deps)']] },
     { name: '32 the whole batch is one call, the chunk size ignored', check: 'B 41 texts go out as ceil(41/8) = 6 calls, ALL before any answer arrives',
-      edits: [[svcFile, '    await Promise.all(chunkTexts(missing, GROUP_AUTHORED_LANGUAGE_CHUNK).map(async (chunk) => {', '    await Promise.all(chunkTexts(missing, missing.length).map(async (chunk) => {']] },
+      edits: [[svcFile, '    await Promise.all(chunkItems(missing, GROUP_AUTHORED_LANGUAGE_CHUNK).map(async (chunk) => {', '    await Promise.all(chunkItems(missing, missing.length).map(async (chunk) => {']] },
     { name: '33 the chunk size is not 8', check: 'B the chunk size is 8 texts',
       edits: [[svcFile, 'export const GROUP_AUTHORED_LANGUAGE_CHUNK = 8', 'export const GROUP_AUTHORED_LANGUAGE_CHUNK = 16']] },
     { name: '34 a timed-out chunk logs more than once', check: 'B one chunk timing out keeps the others and leaves only its own texts authored, logged once',
-      edits: [[svcFile, "      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length - accepted.size })", "      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length - accepted.size })\n      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length - accepted.size })"]] },
+      edits: [[svcFile, "      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: items.length - accepted.size })", "      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: items.length - accepted.size })\n      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: items.length - accepted.size })"]] },
+    // The subject gender (§8): each mutation drops one half of the fix — the key,
+    // the request, the read or the dedupe — and the matching check must reject it.
+    { name: '40 the cache key ignores the gender', check: 'G the same role for a woman and a man is two cache keys and two renderings',
+      edits: [[svcFile, 'return gender ? `${entry.code}\\n${gender}\\n${text}` : `${entry.code}\\n${text}`', 'return `${entry.code}\\n${text}`']] },
+    { name: '41 the request carries no subject', check: 'G a member text is requested with its member\'s subject gender, a description without one',
+      edits: [[svcFile, "function subjectOf(gender: AuthoredGender | undefined): string | undefined {\n  if (gender === 'male') return 'a man'\n  if (gender === 'female') return 'a woman'\n  if (gender === 'non_binary') return 'a non-binary person'\n  return undefined\n}", "function subjectOf(_gender: AuthoredGender | undefined): string | undefined {\n  return undefined\n}"]] },
+    { name: '42 the read path computes the key without gender', check: 'G the read path finds what the fill stored for each member (real fill → real read)',
+      edits: [[svcFile,
+        "  const key = cacheInput(params.entry, text, params.gender)\n  if (params.warm?.values.has(key)) return params.warm.values.get(key) as string\n  const stored = (await cachedAuthoredText(params.entry, text, params.gender))\n    ?? (params.gender ? await cachedAuthoredText(params.entry, text) : undefined)\n    ?? text",
+        "  const key = cacheInput(params.entry, text)\n  if (params.warm?.values.has(key)) return params.warm.values.get(key) as string\n  const stored = (await cachedAuthoredText(params.entry, text)) ?? text"]] },
+    { name: '43 the dedupe merges two genders', check: 'G the same role for a woman and a man is two cache keys and two renderings',
+      edits: [[svcFile,
+        "    const key = itemKey(item)\n    if (seen.has(key)) continue\n    seen.add(key)\n    distinct.push(item)",
+        "    if (seen.has(item.text)) continue\n    seen.add(item.text)\n    distinct.push(item)"]] },
     // The settings rewrite (§8): each mutation breaks one guard or one write the
     // new behaviour rests on.
     { name: '18 a language change never rewrites the opening', check: 'D settings en→pt: the seed event and group_context are rewritten in pt, witness is the authored English',
