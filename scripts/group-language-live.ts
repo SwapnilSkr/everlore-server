@@ -835,8 +835,10 @@ function installMocks(): void {
       info(msg: string, fields: Record<string, unknown> = {}) {
         if (String(msg).startsWith('group.') || String(msg).startsWith('scene_summary.')) logs.push({ msg, fields: structuredClone(fields) })
       },
+      // Every warning is kept (not only group ones) so a timed-out translation
+      // or detector shows which step it was.
       warn(msg: string, fields: Record<string, unknown> = {}) {
-        if (String(msg).startsWith('group.') || String(msg).startsWith('scene_summary.')) logs.push({ msg, fields: structuredClone(fields) })
+        logs.push({ msg, fields: structuredClone(fields) })
       },
       error() {},
     },
@@ -1753,6 +1755,17 @@ function writeChecks(checks: Check[], lang: 'pt' | 'es' | 'en', atoms: AtomRow[]
     `- blocked hosts: ${blockedHosts.length ? [...new Set(blockedHosts)].join(', ') : 'none'}`,
     `- fetch failures: ${fetchFailures.length}${fetchFailures.length ? ` — ${fetchFailures.slice(0, 3).map(failure => `${failure.turn}: ${failure.error}`).join('; ')}` : ''}`,
     `- stops: ${stops.length ? stops.join('; ') : 'none'}`, `- turn errors: ${errors.length ? errors.join('; ') : 'none'}`)
+  // Each failure is recorded twice (inner and outer guard), so group them.
+  const failureGroups = new Map<string, number>()
+  for (const failure of fetchFailures) {
+    let path = failure.url
+    try { path = new URL(failure.url).pathname } catch { /* keep as is */ }
+    const key = `${failure.turn} · ${path} · ${failure.error}`
+    failureGroups.set(key, (failureGroups.get(key) ?? 0) + 1)
+  }
+  if (failureGroups.size) { lines.push('', '## Fetch failures, grouped', ''); for (const [key, count] of failureGroups) lines.push(`- ${count}× ${key}`) }
+  const warnings = logs.filter(entry => !entry.msg.startsWith('group.') && !entry.msg.startsWith('scene_summary.'))
+  if (warnings.length) { lines.push('', '## Other warnings', ''); for (const entry of warnings) lines.push(`- ${entry.msg} ${JSON.stringify(entry.fields).slice(0, 200)}`) }
   if (notes.length) { lines.push('', '## Notes', ''); for (const note of notes) lines.push(`- ${note}`) }
   writeFileSync(join(RUN_DIR, 'checks.md'), `${lines.join('\n').trimEnd()}\n`)
 }
