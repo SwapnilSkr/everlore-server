@@ -1,0 +1,565 @@
+/**
+ * GROUP REPLY LANGUAGE (rl-gc-1): the group switch, the writer rule, detection
+ * on typed turns, the line functions on Portuguese and Spanish, and reply ideas
+ * as English/local pairs.
+ *
+ * Pure: no network, no DB. The detector's model call is injected.
+ *
+ *   bun --no-env-file run scripts/group-reply-language-audit.ts
+ *   bun --no-env-file run scripts/group-reply-language-audit.ts --bites
+ */
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import {
+  effectiveGroupReplyLanguage,
+  enabledGroupReplyLanguages,
+  groupReplyLanguageRule,
+  type ReplyLanguageEntry,
+} from '../src/utils/reply-language'
+import { buildAddressedStatic, buildDirectStatic, buildGroupDynamic, buildGroupStatic } from '../src/services/group-chat/prompt'
+import { emptyLineCounts, filterLines, parseLines, stripStageDirections, timeLines, trimReply } from '../src/services/group-chat/lines'
+import {
+  GROUP_IDEAS_ADULT_RULE,
+  GROUP_IDEAS_PAIRS_SCHEMA,
+  GROUP_IDEAS_PROMPT,
+  GROUP_IDEAS_SCHEMA,
+  groupIdeaPairTexts,
+  groupIdeaTexts,
+  groupIdeasPairsInstruction,
+} from '../worker/lib/group-reply-ideas'
+import {
+  decideReplyLanguage,
+  shouldStartReplyLanguageCheck,
+  startReplyLanguageCheck,
+} from '../worker/lib/reply-language-check'
+
+const ALL = ['pt', 'es']
+const PT = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ALL, ALL) as ReplyLanguageEntry
+const ES = effectiveGroupReplyLanguage({ reply_language: 'es' }, ALL, ALL) as ReplyLanguageEntry
+
+let pass = 0
+let fail = 0
+async function check(label: string, fn: () => Promise<void> | void) {
+  try {
+    await fn()
+    pass++
+    console.log(`  ok   ${label}`)
+  } catch (err) {
+    fail++
+    console.log(`  FAIL ${label}\n       ${(err as Error).message}`)
+  }
+}
+
+const sha = (value: unknown) => createHash('sha256')
+  .update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
+
+const members = [
+  { id: 'm1', name: 'Elena', role: 'barista', persona: 'Warm.', group: { age: 28, gender: 'female' as const, talkativeness: 5, speech: 'Teasing.', wants: 'Closeness.', start_bond: 'acquaintance' as const } },
+  { id: 'm2', name: 'Jess', role: 'friend', persona: 'Bold.', group: { age: 30, gender: 'female' as const, talkativeness: 6, speech: 'Fast.', wants: 'Fun.', start_bond: 'acquaintance' as const } },
+]
+const player = 'Test Player'
+const template = { seed_prompt: 'A cafe in Lisbon.', global_lore: 'It is autumn.', members, player }
+const dynamicBase = {
+  memories: ['A memory.'], openThreads: ['A thread.'], summaries: ['A summary.'],
+  history: [{ name: 'Elena', text: 'Ola.' }, { name: player, text: 'Hi.' }],
+  now: new Date('2026-11-30T12:00:00Z'), offsetMinutes: 60, speakers: ['Elena'],
+  situation: 'Test Player says hi.', messageRule: 'Each writes one short message.',
+}
+const ideaInput = { members: [{ name: 'Elena' }, { name: 'Jess' }], player, playerLines: ['Oi.'] }
+
+// ── 1. the switch ────────────────────────────────────────────────────────────
+await check('switch: only a language in both switches is on for a group', () => {
+  assert.deepEqual(enabledGroupReplyLanguages(ALL, ALL).map(entry => entry.code), ['pt', 'es'])
+  assert.deepEqual(enabledGroupReplyLanguages(['pt'], ALL).map(entry => entry.code), ['pt'])
+  assert.deepEqual(enabledGroupReplyLanguages([], ALL), [])
+  assert.deepEqual(enabledGroupReplyLanguages(ALL, []), [])
+})
+
+await check('switch: one helper decides and no group file reads the switch', async () => {
+  assert.equal(effectiveGroupReplyLanguage({ reply_language: 'pt' }, ALL, ALL)?.code, 'pt')
+  assert.equal(effectiveGroupReplyLanguage({ reply_language: 'es' }, ['pt'], ALL), undefined)
+  assert.equal(effectiveGroupReplyLanguage({ reply_language: 'pt' }, ALL, []), undefined)
+  assert.equal(effectiveGroupReplyLanguage({ reply_language: 'pt' }, [], ALL), undefined)
+  assert.equal(effectiveGroupReplyLanguage({ reply_language: 'en' }, ALL, ALL), undefined)
+  assert.equal(effectiveGroupReplyLanguage({}, ALL, ALL), undefined)
+  assert.equal(effectiveGroupReplyLanguage(null, ALL, ALL), undefined)
+  assert.equal(effectiveGroupReplyLanguage({ reply_language: 'fr' }, ALL, ALL), undefined)
+  const replyLanguage = await readFile(new URL('../src/utils/reply-language.ts', import.meta.url), 'utf8')
+  assert.ok(replyLanguage.includes('env.GROUP_REPLY_LANGUAGES'), 'the group switch is never read')
+  for (const file of ['src/services/group-chat/prompt.ts', 'src/services/group-chat/lines.ts',
+    'worker/processors/group-turn.processor.ts', 'worker/lib/group-reply-ideas.ts']) {
+    const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8')
+    assert.ok(!source.includes('GROUP_REPLY_LANGUAGES'), `${file} reads the switch itself`)
+  }
+  // The processor never decides the language on its own: no direct registry read.
+  const processor = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  assert.ok(!processor.includes('enabledReplyLanguages('), 'the processor must ask the group helper')
+})
+
+// ── 2. the writer rule ───────────────────────────────────────────────────────
+await check('rule: present only for a non-English chat and last in the dynamic message', () => {
+  const rule = groupReplyLanguageRule(PT)
+  const plain = buildGroupDynamic(dynamicBase as never)
+  assert.ok(!plain.includes('REPLY LANGUAGE'))
+  const dynamic = buildGroupDynamic({ ...dynamicBase, replyLanguageRule: rule } as never)
+  assert.equal(dynamic.split('\n\n').at(-1), rule)
+  assert.equal(dynamic.slice(0, dynamic.length - rule.length), `${plain}\n\n`)
+  assert.equal((dynamic.match(/REPLY LANGUAGE/g) ?? []).length, 1)
+})
+
+await check('rule: English writer message is byte-identical', () => {
+  const plain = buildGroupDynamic(dynamicBase as never)
+  assert.equal(sha(plain), '038fb34faad4dc52da8f37428ee3345dd207030c5a7a0bb8d053781ed8a9a9f5')
+  assert.equal(plain, buildGroupDynamic({ ...dynamicBase, replyLanguageRule: undefined } as never))
+})
+
+await check('rule: static prompts are byte-identical and never carry it', () => {
+  const staticGroup = buildGroupStatic(template as never)
+  const addressed = buildAddressedStatic(template as never, members[0] as never)
+  const direct = buildDirectStatic(staticGroup, members[0] as never, player)
+  assert.equal(sha(staticGroup), '538c34fc7af5ad9d84374f3c1ee1aae6e6a6db538aca1ff5a4745a6d6c8a930f')
+  assert.equal(sha(addressed), '00009d98b094deae33ff743594b455b5904dcff7fd245806ac0966644dbc0aa9')
+  assert.equal(sha(direct), '960c85186470333a38a11b3e7a5b1b7ea5c03485e65f129bf82345dce2f2541e')
+  for (const prompt of [staticGroup, addressed, direct]) assert.ok(!prompt.includes('REPLY LANGUAGE'))
+})
+
+await check("rule: names the chat's language and keeps the Name: message format", () => {
+  assert.equal(groupReplyLanguageRule(PT), 'REPLY LANGUAGE (hard rule): write every message in Brazilian Portuguese, the way people really text in Brazilian Portuguese. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
+  assert.equal(groupReplyLanguageRule(ES), 'REPLY LANGUAGE (hard rule): write every message in Spanish, the way people really text in Spanish. The example lines above show each person\'s voice, not the language. Keep every person\'s and place\'s name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.')
+  for (const rule of [groupReplyLanguageRule(PT), groupReplyLanguageRule(ES)]) {
+    assert.ok(rule.includes('"Name: message"'))
+    assert.ok(rule.includes('never translated'))
+  }
+  // No technical copy: the rule names the language and the people, nothing internal.
+  assert.ok(!/flag|model|AI\b/.test(groupReplyLanguageRule(PT)))
+})
+
+await check("rule: every writer call gets the turn's language", async () => {
+  const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  assert.equal((source.match(/buildGroupDynamic\(/g) ?? []).length, 1, 'more than one dynamic message builder')
+  assert.ok(source.includes('replyLanguageRule: turnGroupLanguage ? groupReplyLanguageRule(turnGroupLanguage) : undefined'))
+  assert.ok(source.includes('const turnGroupLanguage = groupLanguage'))
+  assert.ok(source.includes('const groupLanguage = effectiveGroupReplyLanguage') || source.includes('let groupLanguage = effectiveGroupReplyLanguage'))
+})
+
+await check('rule: the adult heat rule is not weakened', () => {
+  const addressed = buildAddressedStatic(template as never, members[0] as never)
+  assert.ok(addressed.includes('no word for genitals or breasts'))
+  assert.ok(addressed.includes('Everyone here is a consenting adult.'))
+  const rule = groupReplyLanguageRule(PT)
+  const dynamic = buildGroupDynamic({ ...dynamicBase, replyLanguageRule: rule } as never)
+  assert.equal(dynamic.split('\n\n').at(-1), rule)
+  assert.ok(!addressed.includes('REPLY LANGUAGE'))
+})
+
+// ── 3. lines on Portuguese and Spanish ───────────────────────────────────────
+const ptCast = [
+  members[0],
+  { id: 'm2', name: 'João', role: 'friend', persona: 'Bold.', group: { age: 30, gender: 'male' as const, talkativeness: 6, speech: 'Fast.', wants: 'Fun.', start_bond: 'acquaintance' as const } },
+]
+const esCast = [
+  members[0],
+  { id: 'm2', name: 'María', role: 'friend', persona: 'Bold.', group: { age: 30, gender: 'female' as const, talkativeness: 6, speech: 'Fast.', wants: 'Fun.', start_bond: 'acquaintance' as const } },
+]
+const jogador = 'Jogador'
+
+await check('lines: Portuguese lines parse, filter and time', () => {
+  const raw = ['Elena: Oi! Como foi seu dia?', 'João: *riu* Longo. E o seu?', 'Jogador: Foi bem.',
+    'João: Quero continuar de onde paramos. Você vem?'].join('\n')
+  const counts = emptyLineCounts()
+  const parsed = parseLines(raw, ptCast as never, jogador, counts)
+  const filteredCounts = emptyLineCounts()
+  const filtered = filterLines(parsed, { members: ptCast as never, speakers: ['m1', 'm2'], origin: 'player',
+    previous: [], openings: [], blocked: () => false, player: jogador }, filteredCounts)
+  assert.equal(counts.player, 1)
+  assert.equal(counts.unknown, 0)
+  assert.equal(filteredCounts.stage_directions, 1)
+  assert.deepEqual(filtered, [
+    { name: 'Elena', text: 'Oi! Como foi seu dia?' },
+    { name: 'João', text: 'Longo. E o seu?' },
+    { name: 'João', text: 'Quero continuar de onde paramos. Você vem?' },
+  ])
+  const timed = timeLines(filtered, ptCast as never, new Date('2026-11-30T12:00:00Z'), undefined, () => 0.5)
+  assert.deepEqual(timed.map(line => ({ id: line.character_id, at: line.shown_at.toISOString() })), [
+    { id: 'm1', at: '2026-11-30T12:00:00.000Z' },
+    { id: 'm2', at: '2026-11-30T12:00:02.750Z' },
+    { id: 'm2', at: '2026-11-30T12:00:05.500Z' },
+  ])
+})
+
+await check('lines: Spanish lines survive inverted marks, accents and emoji', () => {
+  const raw = ['María: ¡Hola! ¿Cómo te fue hoy?', 'Elena: *se ríe* Largo. ¿Y tú?', 'Jogador: Bien, gracias.',
+    'María: No te preocupes por el niño, está bien.'].join('\n')
+  const counts = emptyLineCounts()
+  const filtered = filterLines(parseLines(raw, esCast as never, jogador, counts), {
+    members: esCast as never, speakers: ['m1', 'm2'], origin: 'player', previous: [], openings: [],
+    blocked: () => false, player: jogador,
+  }, emptyLineCounts())
+  assert.equal(counts.player, 1)
+  assert.deepEqual(filtered, [
+    { name: 'María', text: '¡Hola! ¿Cómo te fue hoy?' },
+    { name: 'Elena', text: 'Largo. ¿Y tú?' },
+    { name: 'María', text: 'No te preocupes por el niño, está bien.' },
+  ])
+  assert.deepEqual(parseLines('Elena: Oi 😊 tudo bem?', esCast as never, jogador, emptyLineCounts()),
+    [{ name: 'Elena', text: 'Oi 😊 tudo bem?' }])
+  assert.deepEqual(parseLines('María: ¡Eres increíble!', esCast as never, jogador, emptyLineCounts()),
+    [{ name: 'María', text: '¡Eres increíble!' }])
+  assert.equal(trimReply('Elena: ¿Cómo estás?', true, false), 'Elena: ¿Cómo estás?')
+})
+
+await check('lines: trimming and stage directions hold in Portuguese and Spanish', () => {
+  assert.equal(stripStageDirections('*se ríe* Hola ¿qué tal?'), 'Hola ¿qué tal?')
+  assert.equal(trimReply('Elena: ¿Cómo estás?', true, false), 'Elena: ¿Cómo estás?')
+  assert.equal(trimReply('Elena: Uma frase. Outra frase! ¿Terceira?', true, false), 'Elena: Uma frase. Outra frase! ¿Terceira?')
+  const long = trimReply(`Elena: ${'palavra '.repeat(60)}`, false, true)
+  assert.ok(Array.from(long).length <= 280, 'the adult cap must hold')
+  assert.ok(!long.endsWith(' '), 'a cut must not leave a trailing space')
+  assert.ok(long.includes(' '), 'a cut must not split every word')
+})
+
+await check('lines: the self-named, opener and duplicate checks work in Portuguese', () => {
+  const counts = emptyLineCounts()
+  const filtered = filterLines(parseLines([
+    'Elena: Você vem hoje?',
+    'Elena: Você vem amanhã?',
+    'João: João chegou agora.',
+    'Elena: Oi, tudo bem.',
+    'Elena: Oi, tudo bem.',
+  ].join('\n'), ptCast as never, jogador, emptyLineCounts()), {
+    members: ptCast as never, speakers: ['m1', 'm2'], origin: 'player', previous: [], openings: [],
+    blocked: () => false, player: jogador, addressed: 'm1', repeatedOpener: true,
+  }, counts)
+  assert.equal(counts.repeated_opener, 1)
+  assert.equal(counts.self_named, 1)
+  assert.equal(counts.duplicate, 1)
+  assert.deepEqual(filtered.map(line => line.text), ['Você vem hoje?', 'Oi, tudo bem.'])
+})
+
+await check('lines: English fixtures are byte-identical', () => {
+  const raw = ['Elena: Hey, how was your day?', 'Jess: Long. You?', 'Test Player: Fine.', 'Elena: *laughs* Same.'].join('\n')
+  const counts = emptyLineCounts()
+  const parsed = parseLines(raw, members as never, player, counts)
+  const filtered = filterLines(parsed, { members: members as never, speakers: ['m1', 'm2'], origin: 'player',
+    previous: [], openings: [], blocked: () => false, player }, emptyLineCounts())
+  const timed = timeLines(filtered, members as never, new Date('2026-11-30T12:00:00Z'), undefined, () => 0.5)
+  assert.equal(sha(JSON.stringify({ counts, filtered, timed: timed.map(line => ({
+    character_id: line.character_id, text: line.text, shown_at: line.shown_at.toISOString(),
+  })) })), '1bc12bf2b839d1beb599ab6c134199e2cb922f099fb1b57492aae3611f34065b')
+})
+
+// ── 4. detection by writing ──────────────────────────────────────────────────
+const answer = (written: string, asks: string | null) => ({
+  status: 200,
+  body: { answers: {
+    written_in: { choice: written, probabilities: { [written]: 0.95 } },
+    asks_for: { choice: asks, probabilities: { [asks ?? 'none']: 0.9 } },
+  } },
+})
+
+await check('detection: only a typed player turn starts the check', async () => {
+  const base = { enabledCodes: ALL, isTyped: true, checks: 0, text: 'Oi, tudo bem?' }
+  assert.equal(shouldStartReplyLanguageCheck(base), true)
+  assert.equal(shouldStartReplyLanguageCheck({ ...base, isTyped: false }), false)
+  assert.equal(shouldStartReplyLanguageCheck({ ...base, source: 'player' }), false)
+  assert.equal(shouldStartReplyLanguageCheck({ ...base, enabledCodes: [] }), false)
+  assert.equal(shouldStartReplyLanguageCheck({ ...base, text: '   ' }), false)
+  assert.equal(shouldStartReplyLanguageCheck({ ...base, checks: 3, text: 'hi' }), false)
+  assert.equal(shouldStartReplyLanguageCheck({ ...base, checks: 3, text: 'olá' }), true)
+
+  let calls = 0
+  const transport = async () => { calls++; return answer('pt', null) }
+  const typed = startReplyLanguageCheck(base, { enabledCodes: ALL, transport })
+  const quiet = startReplyLanguageCheck({ ...base, isTyped: false }, { enabledCodes: ALL, transport })
+  const off = startReplyLanguageCheck({ ...base, enabledCodes: [] }, { enabledCodes: [], transport })
+  await Promise.all([typed.promise, quiet.promise, off.promise])
+  assert.equal(typed.started, true)
+  assert.equal(quiet.started, false)
+  assert.equal(off.started, false)
+  assert.equal(calls, 1, 'only a typed turn may ask')
+  assert.equal(typed.result()?.written_in, 'pt')
+  typed.cancel(); quiet.cancel(); off.cancel()
+})
+
+await check('detection: only the first typed message waits, for the part of 700 ms left', async () => {
+  let clock = 1_000
+  const never = () => new Promise<never>(() => {})
+  const first = startReplyLanguageCheck({ enabledCodes: ALL, isTyped: true, checks: 0, text: 'Oi' },
+    { enabledCodes: ALL, transport: never, timeoutMs: 5, now: () => clock, sleep: async () => {} })
+  assert.equal(first.started, true)
+  assert.equal(first.waitMs(1_000), 700)
+  clock = 1_250
+  assert.equal(first.waitMs(1_000), 450)
+  // The router wait already spent the whole cap.
+  clock = 2_900
+  assert.equal(first.waitMs(2_000), 0)
+  const later = startReplyLanguageCheck({ enabledCodes: ALL, isTyped: true, checks: 1, text: 'Oi' },
+    { enabledCodes: ALL, transport: never, timeoutMs: 5, now: () => clock, sleep: async () => {} })
+  assert.equal(later.waitMs(1_000), 0)
+
+  const slept: number[] = []
+  clock = 1_000
+  await first.waitAtPrompt(1_000)
+  assert.deepEqual(slept, [])
+  const waiting = startReplyLanguageCheck({ enabledCodes: ALL, isTyped: true, checks: 0, text: 'Oi' },
+    { enabledCodes: ALL, transport: never, timeoutMs: 5, now: () => clock, sleep: async (ms) => { slept.push(ms) } })
+  await waiting.waitAtPrompt(1_000)
+  assert.deepEqual(slept, [700])
+  await later.waitAtPrompt(1_000)
+  assert.deepEqual(slept, [700], 'a later turn must never wait')
+  await Promise.all([first.promise, later.promise, waiting.promise])
+  first.cancel(); later.cancel(); waiting.cancel()
+
+  // A settled or failed answer never waits; the decision is solo's own.
+  assert.deepEqual(decideReplyLanguage({ result: { written_in: 'pt', asks_for: null }, checks: 0 }), { code: 'pt' })
+  assert.equal(decideReplyLanguage({ result: { written_in: 'pt', asks_for: null }, checks: 0, replyLanguage: 'pt' }), null)
+  assert.deepEqual(decideReplyLanguage({ result: { written_in: 'other', asks_for: 'en' }, checks: 0, replyLanguage: 'pt' }), {})
+  assert.equal(decideReplyLanguage({ result: { written_in: 'pt', asks_for: null }, checks: 5, replyLanguage: 'es' }), null)
+})
+
+await check('detection: a settled answer writes the save and the account memory', async () => {
+  const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  for (const text of ["'preferences.reply_language_written'", "$unset: { reply_language: '' }",
+    "reply_language_source: { $ne: 'player' }", '$inc: { reply_language_checks: 1 }', "reply_language_source: 'writing'"]) {
+    assert.ok(source.includes(text), `missing ${text}`)
+  }
+  assert.ok(source.includes('if (!result) return groupLanguageWrite'), 'a failed check must change nothing')
+})
+
+await check('detection: starts beside the router, applies before the writers, lands next turn otherwise', async () => {
+  const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  const router = source.indexOf('const router = startIntentRouter')
+  const start = source.indexOf('const groupLanguageCheck = startReplyLanguageCheck')
+  const wait = source.indexOf('await groupLanguageCheck.waitAtPrompt(groupLanguageStartedAt)')
+  const routerWait = source.indexOf("await router.wait(2000)")
+  const snapshot = source.indexOf('const turnGroupLanguage = groupLanguage')
+  const writers = source.indexOf('const reply = await writeGroupReply')
+  assert.ok(start > router && router > 0, 'the check must start beside the router')
+  assert.ok(wait > routerWait && wait > 0, 'the wait must follow the router wait')
+  assert.ok(snapshot > wait, 'the writers must see the settled language')
+  assert.ok(writers > snapshot, 'the writers must come after the snapshot')
+  assert.ok(source.includes("isTyped: origin === 'player'"))
+  assert.ok(source.includes('enabledCodes: enabledGroupReplyLanguages().map(entry => entry.code)'))
+  assert.ok(source.includes('groupLanguageCheck.cancel()'), 'the check must be cancelled at turn end')
+  const completion = source.indexOf("type: 'generation_complete'")
+  const lateApply = source.indexOf('await groupLanguageWrite')
+  const ideas = source.indexOf('const ideas = startGroupReplyIdeas')
+  assert.ok(completion > 0 && lateApply > completion, 'a late answer must land after the completion frame')
+  assert.ok(ideas > lateApply, 'the ideas call must read the settled language from the save')
+})
+
+// ── 5. reply ideas ───────────────────────────────────────────────────────────
+await check('ideas: pairs give the player local only', () => {
+  const raw = JSON.stringify({ ideas: [
+    { en: 'Ask how her day went.', local: 'Pergunte como foi o dia dela.' },
+    { en: 'Send a photo back.', local: 'Mande uma foto de volta.' },
+  ] })
+  assert.deepEqual(groupIdeaPairTexts(raw, ideaInput), ['Pergunte como foi o dia dela.', 'Mande uma foto de volta.'])
+})
+
+await check('ideas: the grounding guard reads the English half', () => {
+  const raw = JSON.stringify({ ideas: [
+    { en: 'Ask your brother to come.', local: 'Peça ao seu irmão para vir.' },
+    { en: 'Say goodnight.', local: 'Diga boa noite.' },
+  ] })
+  assert.deepEqual(groupIdeaPairTexts(raw, ideaInput), ['Diga boa noite.'])
+})
+
+await check('ideas: a verbatim local is dropped at three words', () => {
+  const raw = JSON.stringify({ ideas: [
+    { en: 'Send a photo back', local: 'Send a photo back' },
+    { en: 'Ask how her day went.', local: 'Pergunte como foi o dia dela.' },
+  ] })
+  assert.deepEqual(groupIdeaPairTexts(raw, ideaInput), ['Pergunte como foi o dia dela.'])
+  assert.deepEqual(groupIdeaPairTexts(JSON.stringify({ ideas: [{ en: 'Thank her', local: 'Thank her' }] }), ideaInput), ['Thank her'])
+})
+
+await check('ideas: the repeat key reads the English half', () => {
+  const raw = JSON.stringify({ ideas: [
+    { en: 'Ask how her day went.', local: 'Pergunte sobre o dia.' },
+    { en: 'ask how her day went', local: 'Outra coisa.' },
+  ] })
+  assert.deepEqual(groupIdeaPairTexts(raw, ideaInput), ['Pergunte sobre o dia.'])
+})
+
+await check('ideas: bad, long, spoken or unpaired output is dropped', () => {
+  const bad = { ideas: [
+    'Ask how her day went.',
+    { en: 'Elena: hi', local: 'Oi' },
+    { en: 'x'.repeat(121), local: 'ok' },
+    { en: 'Say goodnight.', local: 'Diga boa noite.' },
+    null,
+  ] }
+  assert.deepEqual(groupIdeaPairTexts(JSON.stringify(bad), ideaInput), ['Diga boa noite.'])
+  assert.deepEqual(groupIdeaPairTexts('not json', ideaInput), [])
+})
+
+await check('ideas: English request and output are byte-identical', () => {
+  assert.equal(sha(GROUP_IDEAS_PROMPT), 'fdf70b02fc206b472c7c687b048d9723226ba1b22398164d02cc60794a1986f1')
+  assert.equal(sha([GROUP_IDEAS_PROMPT, GROUP_IDEAS_ADULT_RULE].join('\n')), '0ce242737dd8de6d315ffb2502ca3b80377e3292b40d90068b71801da89f1613')
+  assert.equal(sha(GROUP_IDEAS_SCHEMA), '35110f75607dd6e9af64ce79383ff479af55b864e357fa7bdda2ccc075b5fbd2')
+  assert.equal(sha(JSON.stringify(groupIdeaTexts(JSON.stringify({ ideas: ['Ask how her day went.', 'Send a photo back.'] }), ideaInput))),
+    'f3b066cc99128387c690904a3e2000f24927ecca5253939ed0f04f5f66801a21')
+  assert.notDeepEqual(GROUP_IDEAS_PAIRS_SCHEMA, GROUP_IDEAS_SCHEMA)
+})
+
+await check('ideas: the pairs instruction names the language and the shape', () => {
+  for (const entry of [PT, ES]) {
+    const line = groupIdeasPairsInstruction(entry)
+    assert.ok(line.includes(entry.name))
+    assert.ok(line.includes('{"ideas":[{"en":'))
+    assert.ok(line.includes('"local"'))
+  }
+})
+
+await check('ideas: the turn hands its settled language to the call', async () => {
+  const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  const ideas = await readFile(new URL('../worker/lib/group-reply-ideas.ts', import.meta.url), 'utf8')
+  assert.ok(source.includes('noteGroupIdeaLanguage(event, turnGroupLanguage)'))
+  assert.ok(source.indexOf('noteGroupIdeaLanguage(event, turnGroupLanguage)') < source.indexOf('const ideas = startGroupReplyIdeas'))
+  assert.ok(ideas.includes('const language = ideaLanguage.get(event)'))
+  assert.ok(ideas.includes('language ? groupIdeaPairTexts(content, ideaInput) : groupIdeaTexts(content, ideaInput)'))
+})
+
+// ── 6. the English pins the existing group audit owns ────────────────────────
+await check("identity: the group-chat audit's English pins are unchanged", async () => {
+  const source = await readFile(new URL('./group-chat-audit.ts', import.meta.url), 'utf8')
+  for (const pin of ['1726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c',
+    'c2a93ef57405f0982c5f7df0c2dda009db038ed0a60a076818aad2b465ce7d72',
+    'af20a1054a96fa8fc1341b22b1ad14bf73b828d39a5ee8e695f2a92d74f9b4aa']) {
+    assert.ok(source.includes(pin), `the group audit pin ${pin.slice(0, 8)} moved`)
+  }
+})
+
+if (fail > 0) {
+  console.log(`\ngroup-reply-language audit: ${pass} passed, ${fail} failed`)
+  process.exit(1)
+}
+
+if (process.argv.includes('--bites')) {
+  await runBites()
+} else {
+  console.log(`\ngroup-reply-language audit: ${pass} passed, 0 failed`)
+}
+
+// ── bites ────────────────────────────────────────────────────────────────────
+type Edit = [file: string, from: string, to: string]
+type Mutation = { name: string; check: string; edits: Edit[] }
+
+async function runBites() {
+  const root = await mkdtemp(join(import.meta.dir, '.group-reply-language-bites-'))
+  const server = new URL('..', import.meta.url).pathname
+  const AUDIT = 'scripts/group-reply-language-audit.ts'
+  const replyLanguage = 'src/utils/reply-language.ts'
+  const prompt = 'src/services/group-chat/prompt.ts'
+  const lines = 'src/services/group-chat/lines.ts'
+  const ideas = 'worker/lib/group-reply-ideas.ts'
+  const detector = 'worker/lib/reply-language-check.ts'
+  const processor = 'worker/processors/group-turn.processor.ts'
+
+  const mutations: Mutation[] = [
+    { name: 'switch: the group list is ignored', check: 'switch: only a language in both switches is on for a group',
+      edits: [[replyLanguage, 'return enabledReplyLanguages(enabledCodes).filter((entry) => group.has(entry.code))', 'return enabledReplyLanguages(enabledCodes).filter(() => true)']] },
+    { name: 'switch: the helper ignores the group list', check: 'switch: one helper decides and no group file reads the switch',
+      edits: [[replyLanguage, 'return enabledGroupReplyLanguages(groupCodes, enabledCodes).find((entry) => entry.code === code)', 'return enabledReplyLanguages(enabledCodes).find((entry) => entry.code === code)']] },
+    { name: 'rule: absent from the dynamic message', check: 'rule: present only for a non-English chat and last in the dynamic message',
+      edits: [[prompt, 'if (input.replyLanguageRule) parts.push(input.replyLanguageRule)', 'if (false) parts.push(input.replyLanguageRule)']] },
+    { name: 'rule: English gains an empty paragraph', check: 'rule: English writer message is byte-identical',
+      edits: [[prompt, 'if (input.replyLanguageRule) parts.push(input.replyLanguageRule)', "parts.push(input.replyLanguageRule ?? '')"]] },
+    { name: 'rule: the static group prompt moves', check: 'rule: static prompts are byte-identical and never carry it',
+      edits: [[prompt, 'if (input.members.some(member => member.group.gender)) parts.push(MEMBER_BODY_RULE)\n  return parts.join(\'\\n\\n\')', "if (input.members.some(member => member.group.gender)) parts.push(MEMBER_BODY_RULE)\n  return parts.join('\\n')"]] },
+    { name: 'rule: the language name is lost', check: "rule: names the chat's language and keeps the Name: message format",
+      edits: [[replyLanguage, 'write every message in ${entry.name}', 'write every message in English']] },
+    { name: 'rule: the writer never gets it', check: "rule: every writer call gets the turn's language",
+      edits: [[processor, 'replyLanguageRule: turnGroupLanguage ? groupReplyLanguageRule(turnGroupLanguage) : undefined,', 'replyLanguageRule: undefined,']] },
+    { name: 'rule: the heat rule is dropped', check: 'rule: the adult heat rule is not weakened',
+      edits: [[prompt, '`${heatRule(member.name, input.player)}\\nSay something new each time', '`Say something new each time']] },
+    { name: 'lines: accented names stop parsing', check: 'lines: Portuguese lines parse, filter and time',
+      edits: [[lines, 'export const SPEAKER_PREFIX = /^\\*{0,2}([^:*\\n]+?)\\*{0,2}\\s*:\\s*(.*)$/u', 'export const SPEAKER_PREFIX = /^\\*{0,2}([A-Za-z ]+?)\\*{0,2}\\s*:\\s*(.*)$/u']] },
+    { name: 'lines: the question mark stops ending a sentence', check: 'lines: Spanish lines survive inverted marks, accents and emoji',
+      edits: [[lines, 'const sentenceEnd = new RegExp(String.raw`(?:[.!?…]|${emoji})(?=\\s|$)(?:\\s*${emoji}(?=\\s|$))*`, \'gu\')', 'const sentenceEnd = new RegExp(String.raw`(?:[.!…]|${emoji})(?=\\s|$)(?:\\s*${emoji}(?=\\s|$))*`, \'gu\')']] },
+    { name: 'lines: stage directions stop stripping', check: 'lines: trimming and stage directions hold in Portuguese and Spanish',
+      edits: [[lines, 'return text.replace(/\\*[^*]*\\*/g, \'\')', 'return text']] },
+    { name: 'lines: the repeated opener check is off', check: 'lines: the self-named, opener and duplicate checks work in Portuguese',
+      edits: [[lines, 'if (options.repeatedOpener && member.id === options.addressed && firstWords !== undefined', 'if (false && member.id === options.addressed && firstWords !== undefined']] },
+    { name: 'lines: line timing loses its jitter', check: 'lines: English fixtures are byte-identical',
+      edits: [[lines, 'at += 1500 + Math.floor(rng() * 2501)', 'at += 1500']] },
+    { name: 'detection: an unprompted turn starts the check', check: 'detection: only a typed player turn starts the check',
+      edits: [[detector, 'if (!input.isTyped) return false', 'if (false) return false']] },
+    { name: 'detection: the wait cap grows', check: 'detection: only the first typed message waits, for the part of 700 ms left',
+      edits: [[detector, 'export const REPLY_LANGUAGE_WAIT_MS = 700', 'export const REPLY_LANGUAGE_WAIT_MS = 5000']] },
+    { name: 'detection: the writing memory is lost', check: 'detection: a settled answer writes the save and the account memory',
+      edits: [[processor, "'preferences.reply_language_written'", "'preferences.reply_language_writtenX'"]] },
+    { name: 'detection: the wait is not the capped one', check: 'detection: starts beside the router, applies before the writers, lands next turn otherwise',
+      edits: [[processor, 'await groupLanguageCheck.waitAtPrompt(groupLanguageStartedAt)', 'await groupLanguageCheck.waitAtPrompt(0)']] },
+    { name: 'ideas: the player is given the English half', check: 'ideas: pairs give the player local only',
+      edits: [[ideas, 'kept.push(local)', 'kept.push(en)']] },
+    { name: 'ideas: the guard is not run', check: 'ideas: the grounding guard reads the English half',
+      edits: [[ideas, 'if (classifyChoiceGrounding(en, grounding).length) continue', 'if (false) continue']] },
+    { name: 'ideas: a verbatim local survives', check: 'ideas: a verbatim local is dropped at three words',
+      edits: [[ideas, "if (enKey.split(' ').length >= 3 && enKey === key(local)) continue", "if (enKey.split(' ').length >= 99 && enKey === key(local)) continue"]] },
+    { name: 'ideas: the repeat key reads local', check: 'ideas: the repeat key reads the English half',
+      edits: [[ideas, 'const enKey = key(en)', 'const enKey = key(local)']] },
+    { name: 'ideas: a long half is accepted', check: 'ideas: bad, long, spoken or unpaired output is dropped',
+      edits: [[ideas, 'if (length(en) > GROUP_IDEA_MAX_CHARS || length(local) > GROUP_IDEA_MAX_CHARS) continue', 'if (false) continue']] },
+    { name: 'ideas: the English prompt changes', check: 'ideas: English request and output are byte-identical',
+      edits: [[ideas, 'You write what the player sends next in an online group chat.', 'You write what the player sends next in an online group chat!']] },
+    { name: 'ideas: the pairs line loses the language', check: 'ideas: the pairs instruction names the language and the shape',
+      edits: [[ideas, '${entry.name}', '${entry.code}']] },
+    { name: 'ideas: the settled language is dropped', check: 'ideas: the turn hands its settled language to the call',
+      edits: [[processor, 'noteGroupIdeaLanguage(event, turnGroupLanguage)', 'noteGroupIdeaLanguage(event, undefined)']] },
+    { name: 'identity: a group audit pin moves', check: "identity: the group-chat audit's English pins are unchanged",
+      edits: [['scripts/group-chat-audit.ts', "'1726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'", "'0726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'"]] },
+  ]
+
+  try {
+    await cp(join(server, 'src'), join(root, 'src'), { recursive: true })
+    await cp(join(server, 'worker'), join(root, 'worker'), { recursive: true })
+    await mkdir(join(root, 'scripts'), { recursive: true })
+    await cp(join(server, AUDIT), join(root, AUDIT))
+    await cp(join(server, 'scripts/group-chat-audit.ts'), join(root, 'scripts/group-chat-audit.ts'))
+    await symlink(join(server, 'node_modules'), join(root, 'node_modules'), 'dir')
+
+    const runAudit = async () => {
+      const child = Bun.spawn(['bun', '--no-env-file', 'run', AUDIT], {
+        cwd: root, env: { ...process.env, NODE_ENV: 'test' }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore',
+      })
+      const timer = setTimeout(() => child.kill(9), 120_000)
+      const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+      clearTimeout(timer)
+      return { stdout, stderr, code }
+    }
+
+    const clean = await runAudit()
+    assert.equal(clean.code, 0, `the unmutated copy must pass:\n${clean.stdout}\n${clean.stderr}`)
+    console.log(`baseline: clean copy passes (${(clean.stdout.match(/^  ok /gm) ?? []).length} checks)`)
+
+    let bitten = 0
+    for (const mutation of mutations) {
+      const originals = new Map<string, string>()
+      try {
+        for (const [file, from, to] of mutation.edits) {
+          const path = join(root, file)
+          const text = originals.get(path) ?? (await readFile(path, 'utf8'))
+          originals.set(path, text)
+          assert.ok(text.includes(from), `${mutation.name}: mutation anchor missing: ${from}`)
+          await writeFile(path, text.replaceAll(from, to))
+        }
+        const result = await runAudit()
+        assert.notEqual(result.code, 0, `${mutation.name}: audit accepted broken behavior\n${result.stdout}`)
+        assert.ok((result.stdout + result.stderr).includes(`FAIL ${mutation.check}`),
+          `${mutation.name}: failed outside the intended check\n${result.stdout}\n${result.stderr}`)
+        bitten++
+        console.log(`BITE ${mutation.name}: exit ${result.code}; FAIL ${mutation.check}`)
+      } finally {
+        for (const [path, original] of originals) await writeFile(path, original)
+      }
+    }
+    console.log(`group-reply-language bites: ${bitten}/${mutations.length} mutations rejected; scratch sources restored and removed`)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}

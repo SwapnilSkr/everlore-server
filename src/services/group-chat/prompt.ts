@@ -60,6 +60,8 @@ export function buildGroupDynamic(input: {
   /** The directly-addressed member's written status for now, so the reply doesn't
    *  contradict the status shown beside their name. */
   status?: { name: string; text: string }
+  /** A non-English chat's writer rule, always the last paragraph. */
+  replyLanguageRule?: string
 }): string {
   const parts: string[] = []
   if (input.actionPresent || input.history.slice(-(input.historyLimit ?? 30)).some(line => line.player_action) || input.groupContext?.some(line => line.player_action)) parts.push(GROUP_ACTION_RULE)
@@ -77,6 +79,9 @@ export function buildGroupDynamic(input: {
     .map(member => `\n${member.name} is close to the player now. If it's sexual, whatever held ${member.name} back no longer does: they want this and say so, with heat.`).join('')
   const status = input.status ? `\n${input.status.name}'s status right now says: "${input.status.text}".` : ''
   parts.push(`Now:\nIt's ${clock}.\nOnly these people write in this reply: ${input.speakers.join(', ')}.\n${input.messageRule ?? "Each writes one or two short messages, and it's fine if someone only reacts in a few words."}${notTold}${close}${status}${input.askedRule ? `\n${input.askedRule}` : ''}${input.sceneRule ? `\n${input.sceneRule}` : ''}\n${input.situation}`)
+  // Last paragraph on purpose: it is the rule a non-English writer reads after
+  // everything else, and the static prompt never carries it.
+  if (input.replyLanguageRule) parts.push(input.replyLanguageRule)
   return parts.join('\n\n')
 }
 

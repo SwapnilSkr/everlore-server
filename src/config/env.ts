@@ -27,6 +27,11 @@ const optionalEnvVars = {
    *  whole feature off: no language is stored, no detector runs, the prompt is
    *  unchanged. `reply-language.ts` is the only reader of these codes. */
   REPLY_LANGUAGES: '',
+  /** Comma-separated reply languages that are on for group chats. A group save
+   *  behaves as English unless its language is in this list AND in
+   *  `REPLY_LANGUAGES`. Empty (the default) leaves every group chat English.
+   *  `reply-language.ts` is the only reader of these codes. */
+  GROUP_REPLY_LANGUAGES: '',
   /** OpenRouter decisions model that reads one player line: what language it is
    *  written in and whether it asks for one. Pinned to the `typesafe/zdr` route. */
   MODEL_REPLY_LANGUAGE: 'typesafe/jev-1.14',
@@ -189,6 +194,7 @@ export interface Env {
   NARRATION_SFW_FALLBACK_MODELS: string[]
   NARRATION_NSFW_FALLBACK_MODELS: string[]
   REPLY_LANGUAGES: string[]
+  GROUP_REPLY_LANGUAGES: string[]
   MODEL_REPLY_LANGUAGE: string
   MODEL_WITNESS_COPY: string
   MODEL_CHOICES: string
@@ -372,6 +378,10 @@ function loadEnv(): Env {
       .map((model) => model.trim())
       .filter(Boolean),
     REPLY_LANGUAGES: (process.env.REPLY_LANGUAGES || optionalEnvVars.REPLY_LANGUAGES)
+      .split(',')
+      .map((code) => code.trim())
+      .filter(Boolean),
+    GROUP_REPLY_LANGUAGES: (process.env.GROUP_REPLY_LANGUAGES || optionalEnvVars.GROUP_REPLY_LANGUAGES)
       .split(',')
       .map((code) => code.trim())
       .filter(Boolean),

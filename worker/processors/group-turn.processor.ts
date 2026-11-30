@@ -18,8 +18,10 @@ import { idString, parseObjectId } from '../../src/utils/mongo-id'
 import { finishGenerationTurn, generationLockKey, waitForPriorGeneration } from '../../src/utils/generation-lock'
 import { liveInstanceExists } from '../../src/utils/live-instance'
 import { startIntentRouter, decideIntentRoute } from '../lib/intent-router'
+import { decideReplyLanguage, startReplyLanguageCheck, type ReplyLanguageCheckResult } from '../lib/reply-language-check'
+import { effectiveGroupReplyLanguage, enabledGroupReplyLanguages, groupReplyLanguageRule } from '../../src/utils/reply-language'
 import { startGroupSelfies } from '../lib/group-selfies'
-import { startGroupReplyIdeas } from '../lib/group-reply-ideas'
+import { startGroupReplyIdeas, noteGroupIdeaLanguage } from '../lib/group-reply-ideas'
 import { pickStatus } from '../../src/services/group-chat/ideas'
 import { publicGroupData } from '../../src/services/group-chat/public'
 import { stagePostProcess, dispatchPostProcessOutbox } from '../../src/services/post-process-outbox.service'
@@ -112,6 +114,66 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
   // No same-turn intent request for autonomy: only recent scene scoring applies.
   const router = startIntentRouter({ capable: origin === 'player' && template.is_nsfw_capable, enabled,
     mode: instance.mode, text: origin === 'player' ? userMessage : '' })
+  // Writing detection starts beside the adult router, from what pickup already
+  // knows. Only the group switch enables it; a typed player turn is the only
+  // turn it ever reads.
+  const groupLanguageStartedAt = Date.now()
+  const groupLanguageCheck = startReplyLanguageCheck({
+    enabledCodes: enabledGroupReplyLanguages().map(entry => entry.code),
+    isTyped: origin === 'player',
+    source: instance.reply_language_source,
+    checks: Number(instance.reply_language_checks) || 0,
+    replyLanguage: effectiveGroupReplyLanguage(instance)?.code,
+    text: userMessage,
+  })
+  // The chat's language for this turn. A settled answer replaces it before the
+  // writers are called; one that misses lands for the next turn.
+  let groupLanguage = effectiveGroupReplyLanguage(instance)
+  let groupLanguageApplied = false
+  let groupLanguageWrite: Promise<void> = Promise.resolve()
+  const applyGroupLanguageResult = (result: ReplyLanguageCheckResult | null): Promise<void> => {
+    if (groupLanguageApplied) return groupLanguageWrite
+    groupLanguageApplied = true
+    if (!result) return groupLanguageWrite
+    const before = { reply_language: instance.reply_language, reply_language_source: instance.reply_language_source }
+    const checks = Number(instance.reply_language_checks) || 0
+    const next = decideReplyLanguage({ result, checks, replyLanguage: effectiveGroupReplyLanguage(instance)?.code })
+    instance.reply_language_checks = checks + 1
+    if (!next) {
+      groupLanguageWrite = mongoColl.worldInstances().updateOne({ _id: iid }, { $inc: { reply_language_checks: 1 } })
+        .then(() => undefined).catch(() => {})
+      return groupLanguageWrite
+    }
+    instance.reply_language = next.code
+    instance.reply_language_source = 'writing'
+    groupLanguage = effectiveGroupReplyLanguage(instance)
+    const writtenCode = next.code ?? 'en'
+    groupLanguageWrite = mongoColl.worldInstances().updateOne(
+      { _id: iid, reply_language_source: { $ne: 'player' } },
+      {
+        $inc: { reply_language_checks: 1 },
+        $set: { reply_language_source: 'writing', ...(next.code ? { reply_language: next.code } : {}) },
+        ...(next.code ? {} : { $unset: { reply_language: '' } }),
+      },
+    ).then(async (guarded) => {
+      if (guarded.matchedCount > 0) {
+        // The account remembers the last language a save of theirs settled in
+        // by writing; its own failure never undoes the save's.
+        await mongoColl.users().updateOne({ _id: pid }, { $set: { 'preferences.reply_language_written': writtenCode } }).catch(() => {})
+        return
+      }
+      // The player chose a language while this turn ran: their choice stands.
+      const saved = await mongoColl.worldInstances().findOne({ _id: iid }, { projection: { reply_language: 1, reply_language_source: 1 } })
+      instance.reply_language = saved?.reply_language
+      instance.reply_language_source = saved?.reply_language_source
+      groupLanguage = effectiveGroupReplyLanguage(instance)
+    }).catch(() => {
+      instance.reply_language = before.reply_language
+      instance.reply_language_source = before.reply_language_source
+      groupLanguage = effectiveGroupReplyLanguage(instance)
+    })
+    return groupLanguageWrite
+  }
   try {
     const [rag, distant, summary] = await Promise.all([
       queryRag(idString(instance.template_id), instanceId, query, template.max_lore_results || 10,
@@ -125,6 +187,16 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     ]
     const summaries = await groupWriterSummaries(iid, summaryCandidates, directWith)
     if (origin === 'player' && template.is_nsfw_capable && enabled) await router.wait(2000)
+    // The chat's first typed message may wait for the answer, but only for the
+    // part of 700 ms the router wait left; every other turn never waits. A
+    // settled answer applies to this turn's writers, never one that misses.
+    if (groupLanguageCheck.started) {
+      await groupLanguageCheck.waitAtPrompt(groupLanguageStartedAt)
+      if (groupLanguageCheck.settled() && !groupLanguageCheck.discarded() && !groupLanguageApplied) {
+        void applyGroupLanguageResult(groupLanguageCheck.result())
+      }
+    }
+    const turnGroupLanguage = groupLanguage
     // Re-read consent immediately before the first narrator, after retrieval.
     const fresh = await mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION })
     const route = decideIntentRoute({ router, capable: template.is_nsfw_capable,
@@ -277,6 +349,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
             situation: origin === 'player' ? split && (!addressedPrompt || laterInScene) ? '' : groupLineText(playerLine)
               : origin === 'catchup' ? `Write up to four messages they sent while ${config.player} was away. Topic: ${topic}`
                 : `${config.player} is quiet. The group carries on. Topic: ${topic}`,
+            replyLanguageRule: turnGroupLanguage ? groupReplyLanguageRule(turnGroupLanguage) : undefined,
           })
           const adultOnly = stillAdult && knownGender ? { playerGender: knownGender } : {}
           const baseSystem = addressedPrompt ? buildAddressedStatic({ ...template, members, player: config.player, ...adultOnly }, selected[0], request.excludedVoice)
@@ -379,6 +452,16 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
         await attachDirectRowEvent({ playerId, instanceId, characterId: directWith, eventId: idString(event._id) })
       }
     } finally { void dispatchPostProcessOutbox().catch(() => {}) }
+    // A check that missed the writers' prompt lands for the next turn. It is
+    // joined here, after the completion frame, so it never delays the player;
+    // the ideas are told this turn's language so they match the reply.
+    if (groupLanguageCheck.started && !groupLanguageApplied && !groupLanguageCheck.discarded()) {
+      groupLanguageWrite = groupLanguageCheck.promise
+        .then(() => applyGroupLanguageResult(groupLanguageCheck.result()))
+        .catch(() => {})
+    }
+    await groupLanguageWrite
+    noteGroupIdeaLanguage(event, turnGroupLanguage)
     const selfies = startGroupSelfies(event, { rng: deps.selfieRng, now: deps.now })
     deps.onBackground?.(selfies)
     // Independent of the selfies: one failing never stops the other, and neither
@@ -388,6 +471,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     return { eventId: idString(event._id), sequence }
   } finally {
     router.cancel()
+    groupLanguageCheck.cancel()
     const traces = snapshotLLMTrace()
     if (origin === 'unprompted') for (const trace of traces) trace.call.group_origin = 'unprompted'
     flushLLMTracesLater(traces, sequence)

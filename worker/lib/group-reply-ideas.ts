@@ -10,6 +10,7 @@ import type { GroupMember } from '../../src/services/group-chat/types'
 import { flushLLMTracesLater } from '../../src/services/llm-trace.service'
 import { idString } from '../../src/utils/mongo-id'
 import { log } from '../../src/utils/logger'
+import type { ReplyLanguageEntry } from '../../src/utils/reply-language'
 import { classifyChoiceGrounding, computeGroundingContext } from './choice-grounding'
 
 /** A separate call after the lines are saved, so it never holds the reply. */
@@ -28,6 +29,23 @@ export const GROUP_IDEAS_SCHEMA: object = {
   type: 'object', additionalProperties: false, required: ['ideas'],
   properties: { ideas: { type: 'array', maxItems: GROUP_IDEAS_MAX,
     items: { type: 'string', minLength: 1, maxLength: GROUP_IDEA_MAX_CHARS } } },
+}
+
+/** A non-English chat gets the same idea in both languages, the player reads `local`. */
+export const GROUP_IDEAS_PAIRS_SCHEMA: object = {
+  type: 'object', additionalProperties: false, required: ['ideas'],
+  properties: { ideas: { type: 'array', maxItems: GROUP_IDEAS_MAX,
+    items: { type: 'object', additionalProperties: false, required: ['en', 'local'],
+      properties: { en: { type: 'string', minLength: 1, maxLength: GROUP_IDEA_MAX_CHARS },
+        local: { type: 'string', minLength: 1, maxLength: GROUP_IDEA_MAX_CHARS } } } } },
+}
+
+/**
+ * One line added to the ideas request for a non-English chat (the adult writer
+ * takes no schema, so it reads the shape here). English never sees it.
+ */
+export function groupIdeasPairsInstruction(entry: ReplyLanguageEntry): string {
+  return `This chat writes in ${entry.name}: return every idea as a pair, {"ideas":[{"en":"the idea in English","local":"the same idea in ${entry.name}"}]}, instead of plain strings.`
 }
 
 /** Names and words only: the writer is given and returns no id. */
@@ -75,6 +93,57 @@ export function groupIdeaTexts(raw: string, input: {
   return kept
 }
 
+/**
+ * Non-English ideas. The grounding guard and the repeat key read the English
+ * half; the player only ever receives `local`. A pair whose `local` is the
+ * English verbatim (three words or more) was not translated and goes.
+ */
+export function groupIdeaPairTexts(raw: string, input: {
+  members: Pick<GroupMember, 'name'>[]; player: string; playerLines: string[]; worldText?: string
+}): string[] {
+  let parsed: unknown
+  const object = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)
+  try { parsed = JSON.parse(object) } catch { return [] }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+  const list = (parsed as { ideas?: unknown }).ideas
+  if (!Array.isArray(list)) return []
+  const grounding = computeGroundingContext(input.members.map(member => member.name), input.playerLines.join('\n'),
+    undefined, input.worldText, { isSentient: false })
+  const key = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const pair = entry as { en?: unknown; local?: unknown }
+    if (typeof pair.en !== 'string' || typeof pair.local !== 'string') continue
+    const en = pair.en.replace(/\s+/gu, ' ').trim()
+    const local = pair.local.replace(/\s+/gu, ' ').trim()
+    if (!en || !local) continue
+    const length = (text: string) => Array.from(text).length
+    if (length(en) > GROUP_IDEA_MAX_CHARS || length(local) > GROUP_IDEA_MAX_CHARS) continue
+    if (SPEAKER_PREFIX.test(en) || SPEAKER_PREFIX.test(local)) continue
+    const enKey = key(en)
+    if (!enKey || seen.has(enKey)) continue
+    if (enKey.split(' ').length >= 3 && enKey === key(local)) continue
+    if (classifyChoiceGrounding(en, grounding).length) continue
+    seen.add(enKey)
+    kept.push(local)
+    if (kept.length >= GROUP_IDEAS_MAX) break
+  }
+  return kept
+}
+
+/**
+ * The turn's settled language, handed over by the group turn. Kept off the event
+ * and out of the database: the ideas must match the reply that was written, and
+ * nothing new may be stored on the event for this.
+ */
+const ideaLanguage = new WeakMap<object, ReplyLanguageEntry>()
+
+export function noteGroupIdeaLanguage(event: WorldEventDoc, language?: ReplyLanguageEntry): void {
+  if (language) ideaLanguage.set(event, language)
+}
+
 /** Started after the selfies and independent of them; a failure changes nothing. */
 export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
   members: GroupMember[]; player: string; template: WorldTemplateDoc; adult: boolean
@@ -83,6 +152,7 @@ export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
   try {
     const messages = groupIdeaMessages(event, input.members, input.player)
     if (!messages.length) return
+    const language = ideaLanguage.get(event)
     const model = input.adult
       ? input.template.model_preferences?.narration_nsfw || AI_MODELS.groupNsfw
       : input.template.model_preferences?.narration_sfw || AI_MODELS.narrationSfw
@@ -94,13 +164,17 @@ export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
       try {
         content = (await callLLMWithFallback({
           model, purpose: 'group_reply_ideas',
-          messages: [{ role: 'system', content: [GROUP_IDEAS_PROMPT, ...(input.adult ? [GROUP_IDEAS_ADULT_RULE] : [])].join('\n') },
+          messages: [{ role: 'system', content: [GROUP_IDEAS_PROMPT, ...(input.adult ? [GROUP_IDEAS_ADULT_RULE] : []),
+            ...(language ? [groupIdeasPairsInstruction(language)] : [])].join('\n') },
             { role: 'user', content: JSON.stringify({ player: input.player, messages }) }],
           maxTokens: GROUP_IDEAS_MAX_TOKENS, timeoutMs: GROUP_IDEAS_TIMEOUT_MS,
           // The adult writer's hosts refuse a schema or a reasoning switch with a
           // 404, so it gets plain words and the prompt's JSON instruction alone.
           ...(input.adult ? {} : {
             noReasoning: true, responseSchema: GROUP_IDEAS_SCHEMA,
+            // English keeps the exact request it sent before; only a non-English
+            // chat replaces the schema with the pair shape.
+            ...(language ? { responseSchema: GROUP_IDEAS_PAIRS_SCHEMA } : {}),
             responseFormat: { type: 'json_schema', json_schema: { name: 'group_reply_ideas', strict: true } },
           }),
         }, [])).content
@@ -110,9 +184,10 @@ export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
     if (event.data.origin === 'unprompted') for (const trace of traces) trace.call.group_origin = 'unprompted'
     flushLLMTracesLater(traces, event.sequence)
     if (failure !== undefined) { log.warn('group.ideas_call_failed', { instanceId, eventId, error: String(failure) }); return }
-    const ideas = groupIdeaTexts(content, { members: input.members, player: input.player,
+    const ideaInput = { members: input.members, player: input.player,
       playerLines: event.data.player_input ? [event.data.player_input] : [],
-      worldText: [input.template.seed_prompt, input.template.global_lore].filter(Boolean).join('\n') })
+      worldText: [input.template.seed_prompt, input.template.global_lore].filter(Boolean).join('\n') }
+    const ideas = language ? groupIdeaPairTexts(content, ideaInput) : groupIdeaTexts(content, ideaInput)
     if (!ideas.length) return
     // Fenced to the event: a rewound or deleted turn is never recreated.
     const saved = await mongoColl.events().updateOne({ _id: event._id, instance_id: event.instance_id, player_id: event.player_id },

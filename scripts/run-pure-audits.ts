@@ -6,6 +6,7 @@ const PURE_AUDITS = [
   'audit:reviewers',
   'audit:reviewer-adult',
   'audit:group-chat',
+  'audit:group-reply-language',
   'audit:notifications',
   'audit:media',
   'audit:openrouter-routing',

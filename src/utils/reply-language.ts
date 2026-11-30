@@ -60,6 +60,33 @@ export function effectiveReplyLanguage(
 }
 
 /**
+ * The languages a group chat may use: enabled for solo (`REPLY_LANGUAGES`) AND
+ * for groups (`GROUP_REPLY_LANGUAGES`). This is the only read of the group
+ * switch; a group save in any other language behaves as English everywhere.
+ */
+export function enabledGroupReplyLanguages(
+  groupCodes: readonly string[] = env.GROUP_REPLY_LANGUAGES || [],
+  enabledCodes: readonly string[] = env.REPLY_LANGUAGES || [],
+): ReplyLanguageEntry[] {
+  const group = new Set(groupCodes)
+  return enabledReplyLanguages(enabledCodes).filter((entry) => group.has(entry.code))
+}
+
+/**
+ * The one place a group chat's language is decided. Undefined means English:
+ * no rule, no detection, no witness, no translated openings, no app row.
+ */
+export function effectiveGroupReplyLanguage(
+  instance?: { reply_language?: string | null } | null,
+  groupCodes?: readonly string[],
+  enabledCodes?: readonly string[],
+): ReplyLanguageEntry | undefined {
+  const code = instance?.reply_language
+  if (!code || code === ENGLISH_REPLY_LANGUAGE.code) return undefined
+  return enabledGroupReplyLanguages(groupCodes, enabledCodes).find((entry) => entry.code === code)
+}
+
+/**
  * A save starts in the player's chosen language, else the language a save of
  * theirs last settled in by writing, else English. An explicit `en` setting
  * beats the written memory and yields no code. The phone's language is never
@@ -87,6 +114,15 @@ export function startingLanguage(params: {
 export function replyLanguageRule(entry: ReplyLanguageEntry): string {
   const variety = entry.variety ? ` Use ${entry.variety}.` : ''
   return `REPLY LANGUAGE (hard rule, overrides everything above about wording): write the ENTIRE reply in ${entry.name}: every line of narration, dialogue and attribution. No English sentence anywhere.${variety} Keep the names of people and places exactly as given. The format is unchanged: dialogue in double quotes, every other visible word in single-asterisk italics.`
+}
+
+/**
+ * The one instruction every group writer gets, as the last paragraph of its
+ * dynamic message, so the cached static prompt stays byte-identical. It names
+ * the chat's language and nothing else: the heat and adult rules still apply.
+ */
+export function groupReplyLanguageRule(entry: ReplyLanguageEntry): string {
+  return `REPLY LANGUAGE (hard rule): write every message in ${entry.name}, the way people really text in ${entry.name}. The example lines above show each person's voice, not the language. Keep every person's and place's name exactly as given, and keep the "Name: message" format; the name before the colon is never translated.`
 }
 
 /**
