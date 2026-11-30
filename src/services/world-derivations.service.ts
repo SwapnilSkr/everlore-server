@@ -18,6 +18,7 @@ import { log } from '../utils/logger'
 import { CALENDAR_DERIVE_PROMPT_VERSION } from './time.service'
 import { OPENING_PLACE_PROMPT_VERSION } from './opening-place.service'
 import { OPENING_LANGUAGE_PROMPT_VERSION } from './opening-language.service'
+import { GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION } from './group-chat/authored-language'
 
 /**
  * The prompt version for a kind. Each constant sits next to its own prompt
@@ -29,6 +30,7 @@ import { OPENING_LANGUAGE_PROMPT_VERSION } from './opening-language.service'
 function promptVersion(kind: WorldDerivationKind): number {
   if (kind === 'calendar') return CALENDAR_DERIVE_PROMPT_VERSION
   if (kind === 'opening_place') return OPENING_PLACE_PROMPT_VERSION
+  if (kind === 'group_authored_language') return GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION
   return OPENING_LANGUAGE_PROMPT_VERSION
 }
 

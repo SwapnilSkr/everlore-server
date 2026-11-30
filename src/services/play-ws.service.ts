@@ -1,9 +1,10 @@
 import { publicGroupPayload } from './group-chat/public'
+import { groupFrameLanguageFields, localizeGroupPayload } from './group-chat/authored-language'
 import { recordLastActive } from './last-active.service'
 import { getRedisClient, getRedisSubscriber } from '../config/redis'
 import { generationService } from './generation.service'
 import { parsePlayerWorldAction } from '../utils/world-action'
-import { liveFrameLanguage } from '../utils/reply-language'
+import { effectiveGroupReplyLanguage, liveFrameLanguage } from '../utils/reply-language'
 import { verifyWsToken, type AuthUser } from '../middleware/auth'
 import { rateLimit } from '../middleware/rate-limit'
 import { log } from '../utils/logger'
@@ -495,11 +496,30 @@ export const playWsService = {
           const state = directWith === undefined
             ? await generationService.loadInstance(instanceId!, user.id)
             : await generationService.loadInstance(instanceId!, user.id, directWith)
-          const responseState = state.template && !canReadTemplateAuthoring(state.template, user)
+          let responseState = state.template && !canReadTemplateAuthoring(state.template, user)
             ? { ...state, template: publicTemplate(state.template) }
             : state
+          // §8: a group's authored text (description, member roles, statuses) is
+          // read in the chat's language, cache-first: one batch read for the whole
+          // payload, a miss is English and never waits. An English chat and a chat
+          // whose group language is off make no call and change nothing — the
+          // frame stays byte-for-byte as it was.
+          const groupEntry = state.template?.kind === 'group' ? effectiveGroupReplyLanguage(state.instance) : undefined
+          if (state.template && groupEntry) {
+            const localized = await localizeGroupPayload({
+              template: responseState.template as never,
+              characters: responseState.characters as never,
+              entry: groupEntry,
+            })
+            responseState = {
+              ...responseState,
+              template: localized.template as never,
+              ...(localized.characters !== undefined ? { characters: localized.characters as never } : {}),
+              ...(groupFrameLanguageFields(state.instance) ?? {}),
+            }
+          }
           // The same Story language fields `GET /instances/:id` sends, from the
-          // same helper. A group's frame has none, as its HTTP one has none.
+          // same helper. A group's frame carries its own (group switch) pair.
           const storyFrame = { ...responseState, ...liveFrameLanguage(state.instance) }
           // Replies to concurrent loads can overtake each other, so a thread's answer names its thread.
           // Faces come from the template read on this request, so art published later still reaches an old save.

@@ -1,6 +1,7 @@
 import { groupThreadFilter } from './group-chat/memory'
 import { requireIdentity } from './guest-policy'
 import { seedGroupOpening } from './group-chat/instance'
+import { groupFrameLanguage, groupFrameLanguageFields, runAuthoredBackground } from './group-chat/authored-language'
 import { publicGroupData } from './group-chat/public'
 import { detectSpokenLines } from './media/detection'
 import { ObjectId } from 'mongodb'
@@ -32,6 +33,7 @@ import { generationLockKey } from '../utils/generation-lock'
 import { publishSpokenLines } from './media/events'
 import { purgeMedia } from './media/deletion'
 import {
+  effectiveGroupReplyLanguage,
   effectiveReplyLanguage,
   enabledReplyLanguages,
   isReplyLanguageSetting,
@@ -253,6 +255,11 @@ export const instanceService = {
 
     if (template.kind === 'group') {
       const player = await mongoColl.users().findOne({ _id: playerOid }, { projection: { 'preferences.player_name': 1 } })
+      // §8: the seed translates the opening lines (with their own witness, so the
+      // engine reads the authored English) and fills the description and member
+      // roles/statuses in the cache beside it, so the first load reads them from
+      // the cache. All of it is skipped on an English chat and on a chat whose
+      // group language is off, so today's create makes no extra call.
       await seedGroupOpening(instance, template, player?.preferences?.player_name || 'Player')
     }
 
@@ -347,7 +354,10 @@ export const instanceService = {
       player_id: parseObjectId(playerId),
     }, { projection: { media_voice_cast: 0 } })
     if (!instance) return instance
-    if (instance.group_state) return publicGroupData(instance)
+    // §9: the group's own pair, from the group switch, so the app's "Chat
+    // language" row reads the same list the live frame sends. An English group,
+    // or one whose group language is off, keeps today's exact response.
+    if (instance.group_state) return publicGroupData({ ...instance, ...(groupFrameLanguageFields(instance) ?? {}) })
     return { ...instance, ...liveFrameLanguage(instance) }
   },
 
@@ -846,6 +856,8 @@ export const instanceService = {
     persona_id: string | null
     reply_language: string
     reply_languages: Array<{ code: string; label: string }>
+    /** The transcript's language changed; the app reloads the room. */
+    opening_changed?: true
   }> {
     const iid = parseObjectId(instanceId)
     const pid = parseObjectId(playerId)
@@ -970,6 +982,24 @@ export const instanceService = {
       })
     }
 
+    // §8: on a language change while the group chat has no player message its
+    // opening is rewritten before the route answers (the app only reloads the
+    // room afterwards), and the description/roles cache is filled in the
+    // background as before. A change after the first player message rewrites
+    // nothing: the authored text stands and only future messages follow the new
+    // language. The choice stands either way because the setting was written above.
+    if (settings.reply_language !== undefined && result.group_state) {
+      const groupPrevious = effectiveGroupReplyLanguage(target)
+      const groupNext = effectiveGroupReplyLanguage(result)
+      if (groupPrevious?.code !== groupNext?.code && await groupHasNoPlayerMessage(result)) {
+        // Lazy: a static import of `instance.ts` here closes a module cycle that
+        // the opening audit loads through.
+        const { rewriteGroupOpeningLanguage } = await import('./group-chat/instance')
+        openingChanged = await rewriteGroupOpeningLanguage({ instance: result, entry: groupNext ?? null })
+        runAuthoredBackground(warmGroupAuthored(result, groupNext))
+      }
+    }
+
     await getRedisClient().del(`session:${idString(iid)}`)
     return {
       narration_pov: result.narration_pov || 'third',
@@ -979,11 +1009,54 @@ export const instanceService = {
       narration_tone: result.narration_tone || DEFAULT_NARRATION_TONE,
       focus_character_id: result.focus_character_id ? idString(result.focus_character_id) : null,
       persona_id: result.persona_id ? idString(result.persona_id) : null,
-      ...liveFrameLanguage(result),
+      // A group answers with its own pair (§1, §9): `reply_languages` is EMPTY
+      // while the group switch enables nothing, which is what hides its row. A
+      // solo save keeps the one helper's read, byte for byte.
+      ...(result.group_state ? groupFrameLanguage(result) : { ...liveFrameLanguage(result) }),
       // Only present when the transcript on the phone is stale; the app reloads.
+      // Solo and group share the field: the transcript's language changed.
       ...(openingChanged ? { opening_changed: true } : {}),
     }
   },
+}
+
+/** Whether a group chat has no player message yet (its only event is the seed).
+ *  The language of a chat still on its opening can be changed, that opening
+ *  included; after a first message the authored text simply stays as it is. */
+async function groupHasNoPlayerMessage(instance: WorldInstanceDoc): Promise<boolean> {
+  const newer = await events().countDocuments({
+    instance_id: instance._id,
+    player_id: instance.player_id,
+    sequence: { $gt: 1 },
+  })
+  return newer === 0
+}
+
+/**
+ * Translate the authored text a group's context card shows — the template's
+ * description, its members' roles, statuses and first texts, and the seed's — in
+ * `entry`'s language. Never throws; each failure leaves that text as authored.
+ * English (no entry) makes no call.
+ */
+async function warmGroupAuthored(
+  instance: WorldInstanceDoc,
+  entry: ReturnType<typeof effectiveGroupReplyLanguage>,
+): Promise<void> {
+  if (!entry) return
+  try {
+    const { translateGroupAuthored } = await import('./group-chat/authored-language')
+    const template = await worldTemplates().findOne({ _id: instance.template_id })
+    await translateGroupAuthored({
+      entry,
+      description: template?.description,
+      seedCast: (instance.seed_cast_snapshot || []).map((member) => ({
+        name: member.name, role: member.role, statuses: member.statuses, first_texts: member.first_texts,
+      })),
+    })
+  } catch {
+    // The setting stands; the card simply shows the authored text until a load
+    // reads the cache.
+  }
 }
 
 /**

@@ -3,7 +3,9 @@ import { openPendingDirect } from '../services/group-chat/notifications'
 import { listGroupActions } from '../services/group-chat/actions'
 import { getGroupBonds, setGroupBonds } from '../services/group-chat/bonds'
 import { listGroupThreads } from '../services/group-chat/threads'
-import { publicGroupData } from '../services/group-chat/public'
+import { publicGroupData, publicGroupTemplate } from '../services/group-chat/public'
+import { groupFrameLanguage, localizeGroupPayload } from '../services/group-chat/authored-language'
+import { effectiveGroupReplyLanguage } from '../utils/reply-language'
 import type { AuthUser } from '../middleware/auth'
 import { instanceService } from '../services/instance.service'
 import { deletionService } from '../services/deletion.service'
@@ -81,7 +83,15 @@ export const instanceController = {
     // still sends `device_locale` has it stripped by the create schema and
     // ignored here.
     const result = await instanceService.create(user.id, body.template_id, user.tier, body.persona_id)
-    if (result.template.kind === 'group') return publicGroupData({ ...result, template: publicTemplate(result.template) })
+    if (result.template.kind === 'group') {
+      // §8: the group's authored text (description, member roles, statuses)
+      // travels in the chat's language, read cache-first with one batch read: a
+      // miss is English and never waits. An English chat and a chat whose group
+      // language is off make no call and change nothing.
+      const entry = effectiveGroupReplyLanguage(result.instance)
+      const { template } = await localizeGroupPayload({ template: publicTemplate(result.template), entry })
+      return publicGroupData({ ...result, template, ...(entry ? groupFrameLanguage(result.instance) : {}) })
+    }
     return canReadTemplateAuthoring(result.template, user)
       ? result
       : { ...result, template: publicTemplate(result.template) }
