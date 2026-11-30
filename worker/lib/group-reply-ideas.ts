@@ -2,6 +2,8 @@ import { AI_MODELS, callLLMWithFallback } from '../../src/ai'
 import { runWithLLMTrace, snapshotLLMTrace } from '../../src/ai/usage'
 import { mongoColl } from '../../src/config/mongo'
 import { getRedisClient } from '../../src/config/redis'
+import { env } from '../../src/config/env'
+import { NSFW_MODE } from '../../src/utils/chat-modes'
 import type { WorldEventDoc } from '../../src/models/world-event.model'
 import type { WorldTemplateDoc } from '../../src/models/world-template.model'
 import { GROUP_IDEA_MAX_CHARS, GROUP_IDEAS_MAX } from '../../src/services/group-chat/ideas'
@@ -12,10 +14,14 @@ import { idString } from '../../src/utils/mongo-id'
 import { log } from '../../src/utils/logger'
 import type { ReplyLanguageEntry } from '../../src/utils/reply-language'
 import { classifyChoiceGrounding, computeGroundingContext } from './choice-grounding'
+import { cacheIntent, intentCacheKey, judgeSexualIntent } from './intent-router'
 
 /** A separate call after the lines are saved, so it never holds the reply. */
 export const GROUP_IDEAS_TIMEOUT_MS = 8000
 export const GROUP_IDEAS_MAX_TOKENS = 200
+/** How long a pre-asked idea's answer is kept. Solo asks for 1800 s before a
+ *  button tap; an idea is tapped within the same window, so the same TTL. */
+export const GROUP_IDEA_INTENT_TTL_S = 1800
 /** How many of the turn's own lines the writer is shown. */
 const GROUP_IDEAS_HISTORY = 8
 const GROUP_IDEA_MESSAGE_CHARS = 500
@@ -144,6 +150,43 @@ export function noteGroupIdeaLanguage(event: WorldEventDoc, language?: ReplyLang
   if (language) ideaLanguage.set(event, language)
 }
 
+/** The pre-ask gate, handed over the same way: the player's adult toggle as the
+ *  turn read it and the save's mode. Kept off the event, never stored. */
+const ideaIntentGate = new WeakMap<object, { consented: boolean; mode?: string }>()
+
+export function noteGroupIdeaIntentGate(event: WorldEventDoc, gate: { consented: boolean; mode?: string }): void {
+  ideaIntentGate.set(event, gate)
+}
+
+/**
+ * Solo asks each button's own `send` ahead of the tap, gated exactly like the
+ * turn's router (adult-capable, player opted in, not the authored adult mode).
+ * A group's ideas are the same tap, so they are pre-asked under the exact text
+ * the app sends — the player's half (`local` in a pt/es chat, the English text
+ * in English), which is what is stored and what `sendIdea` puts in the message.
+ * Never awaited and every error swallowed: a miss is only the router's usual
+ * work. A failure of one idea never stops the rest.
+ */
+export function precomputeGroupIdeaIntents(ideas: string[], input: {
+  playerId: string; instanceId: string; isNsfwCapable: boolean; enabled: boolean; mode?: string
+}, deps: {
+  judge?: (text: string) => Promise<boolean | undefined>
+  cache?: (key: string, sexual: boolean) => Promise<void>
+} = {}): void {
+  if (env.NSFW_INTENT_CACHE !== 'on') return
+  if (!input.isNsfwCapable || !input.enabled || input.mode === NSFW_MODE) return
+  const judge = deps.judge ?? judgeSexualIntent
+  // Resolved at write time, never up front: a turn with no idea or a gate that
+  // said no never needs the cache, and the audit injects its own.
+  const cache = deps.cache ?? ((key: string, sexual: boolean) => cacheIntent(getRedisClient(), key, sexual, GROUP_IDEA_INTENT_TTL_S))
+  for (const idea of ideas) {
+    if (typeof idea !== 'string' || idea.trim().length === 0) continue
+    void judge(idea)
+      .then((answer) => answer === undefined ? undefined : cache(intentCacheKey(input.playerId, input.instanceId, idea), answer))
+      .catch(() => {})
+  }
+}
+
 /** Started after the selfies and independent of them; a failure changes nothing. */
 export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
   members: GroupMember[]; player: string; template: WorldTemplateDoc; adult: boolean
@@ -196,6 +239,12 @@ export async function startGroupReplyIdeas(event: WorldEventDoc, input: {
     const directWith = event.data.dm_with
     await getRedisClient().publish(`user:${playerId}:events`, JSON.stringify({ type: 'group_ideas', instanceId,
       ...(directWith === undefined ? {} : { directWith }), eventId, ideas }))
+    // Solo asks each button's own `send` once the buttons are published; the
+    // ideas are the group's buttons. Only after they reached the player, never
+    // awaited, and only where a tap's answer can actually be used.
+    const gate = ideaIntentGate.get(event)
+    precomputeGroupIdeaIntents(ideas, { playerId, instanceId,
+      isNsfwCapable: input.template.is_nsfw_capable === true, enabled: gate?.consented === true, mode: gate?.mode })
   } catch (error) {
     log.warn('group.ideas_failed', { instanceId, eventId, error: String(error) })
   }

@@ -557,12 +557,14 @@ export const playWsService = {
         const rl = await rateLimit(user.id, 'draft')
         if (!rl.allowed) return
         try {
-          // Ask only where the turn's own router would ask: an adult-capable solo
-          // save, a player who turned adult content on, outside the authored adult
-          // mode. Anywhere else the answer could never be used, so it is never paid
-          // for. The session load also proves the save is this player's.
+          // Ask only where the turn's own router would ask: an adult-capable save,
+          // a player who turned adult content on, outside the authored adult mode.
+          // Anywhere else the answer could never be used, so it is never paid for.
+          // A group save asks the same way: its typed turn reads the cache exactly
+          // as a solo one, so the answer a draft caches is the answer it uses. The
+          // session load also proves the save is this player's.
           const session = await instanceService.loadSession(instanceId, user.id)
-          if (session.kind === 'group' || !session.is_nsfw_capable || session.mode === NSFW_MODE) return
+          if (!session.is_nsfw_capable || session.mode === NSFW_MODE) return
           const player = await mongoColl.users().findOne(
             { _id: parseObjectId(user.id) },
             { projection: ADULT_CONSENT_PROJECTION },

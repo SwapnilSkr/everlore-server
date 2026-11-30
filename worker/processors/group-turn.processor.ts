@@ -17,11 +17,13 @@ import { normalizeEntityName } from '../../src/utils/location-identity'
 import { idString, parseObjectId } from '../../src/utils/mongo-id'
 import { finishGenerationTurn, generationLockKey, waitForPriorGeneration } from '../../src/utils/generation-lock'
 import { liveInstanceExists } from '../../src/utils/live-instance'
-import { startIntentRouter, decideIntentRoute } from '../lib/intent-router'
+import { env } from '../../src/config/env'
+import { NSFW_MODE } from '../../src/utils/chat-modes'
+import { startIntentRouter, decideIntentRoute, resolveNsfwIntent, intentCacheKey, readCachedIntent } from '../lib/intent-router'
 import { decideReplyLanguage, startReplyLanguageCheck, type ReplyLanguageCheckResult } from '../lib/reply-language-check'
 import { effectiveGroupReplyLanguage, enabledGroupReplyLanguages, groupReplyLanguageRule } from '../../src/utils/reply-language'
 import { startGroupSelfies } from '../lib/group-selfies'
-import { startGroupReplyIdeas, noteGroupIdeaLanguage } from '../lib/group-reply-ideas'
+import { startGroupReplyIdeas, noteGroupIdeaLanguage, noteGroupIdeaIntentGate } from '../lib/group-reply-ideas'
 import { groupWitnessOf, startGroupWitness, startGroupPickupCopy, type GroupPickupCopy } from '../../src/services/group-chat/witness'
 import { pickStatus } from '../../src/services/group-chat/ideas'
 import { publicGroupData } from '../../src/services/group-chat/public'
@@ -37,6 +39,11 @@ import type { GroupLine, GroupOrigin, NamedLine } from '../../src/services/group
 import type { WorldEventDoc } from '../../src/models/world-event.model'
 import { log } from '../../src/utils/logger'
 import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../../src/utils/adult-consent'
+
+/** How long a group turn's tail may wait for the same-turn router answer that
+ *  was still in flight when it routed. Solo's value, so a late "yes" lands at the
+ *  same pace for both lines. Runs after the group lines are already published. */
+const LATE_ROUTER_INTENT_WAIT_MS = 3000
 
 export interface GroupTurnJob {
   instanceId: string; playerId: string; userMessage: string
@@ -62,6 +69,9 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
   if (!['player', 'unprompted', 'catchup'].includes(origin)) throw new Error('Invalid group turn origin')
   const rng = deps.rng ?? Math.random
   const redis = getRedisClient()
+  // A late router answer is read in the background after the reply is out; when
+  // it owns the request, `finally` leaves the cancel to it.
+  let lateReadOwnsRouter = false
   const channel = `user:${playerId}:events`
   const lockKey = generationLockKey(playerId, instanceId)
   await redis.publish(channel, JSON.stringify({ type: 'generation_started', instanceId, jobId: String(job.id) }))
@@ -125,9 +135,17 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
       { name_normalized: { $in: namedMembers.map(member => normalizeEntityName(member.name)) } }, { type: 'player' }],
   }).toArray()
   const enabled = adultAllowed(player)
+  // Solo reads the answer already cached for this exact line (a tapped idea, a
+  // typed draft) before it starts the router, and hands it in as `precomputed`.
+  // Every player line takes it, an idea tap included: a tap arrives as text and
+  // is the main thing the pre-ask below caches, and `groupTurnIsTyped` is only
+  // the language check's rule. An unprompted or catch-up turn has no player line.
+  const precomputed = env.NSFW_INTENT_CACHE === 'on' && origin === 'player'
+    ? await readCachedIntent(redis, intentCacheKey(playerId, instanceId, userMessage))
+    : undefined
   // No same-turn intent request for autonomy: only recent scene scoring applies.
   const router = startIntentRouter({ capable: origin === 'player' && template.is_nsfw_capable, enabled,
-    mode: instance.mode, text: origin === 'player' ? userMessage : '' })
+    mode: instance.mode, text: origin === 'player' ? userMessage : '', precomputed })
   // Writing detection starts beside the adult router, from what pickup already
   // knows. Only the group switch enables it; a typed player turn is the only
   // turn it ever reads.
@@ -223,16 +241,13 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     const turnGroupLanguage = groupLanguage
     // Re-read consent immediately before the first narrator, after retrieval.
     const fresh = await mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION })
-    // §7: the lexicon fallback is English vocabulary, so a settled pickup copy
-    // scores as English (`scoreScene`), while an unsettled one routes native by
-    // the chat's own language, exactly as today. No wait either way. The router
-    // was started on the native line, so it is decided on that same text and is
-    // never gated away by handing it a different one.
-    const routeEnglish = pickupEnglish()
+    // §4a: routed exactly as solo routes a pt/es save: the router judges the
+    // native line it was started on, and a late fallback reads the chat's own
+    // language's act words. The English copy never decides the route.
     const route = decideIntentRoute({ router, capable: template.is_nsfw_capable,
       enabled: adultAllowed(fresh), mode: instance.mode,
       text: origin === 'player' ? userMessage : '', recentEvents: recent,
-      ...(routeEnglish !== undefined ? { fallbackText: routeEnglish, language: undefined } : turnGroupLanguage ? { language: turnGroupLanguage.code } : {}) })
+      ...(turnGroupLanguage ? { language: turnGroupLanguage.code } : {}) })
     const routerYes = route.routerSettled && route.trace.sexual === true
     const intimate = recent.filter(event => event.type === 'intimate').slice(-2)
     const sceneCandidates = pickSceneMembers(members, userMessage, { adult: true, origin, direct: directWith, last: recent.at(-1) })
@@ -493,6 +508,9 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     }
     await groupLanguageWrite
     noteGroupIdeaLanguage(event, turnGroupLanguage)
+    // The ideas' pre-ask takes the same gate as the router: an adult-capable
+    // template, the player's toggle as the turn read it, and not the adult mode.
+    noteGroupIdeaIntentGate(event, { consented: adultAllowed(fresh), mode: instance.mode })
     const selfies = startGroupSelfies(event, { rng: deps.selfieRng, now: deps.now })
     deps.onBackground?.(selfies)
     // Independent of the selfies: one failing never stops the other, and neither
@@ -512,9 +530,38 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
       } } : {}),
     })
     deps.onBackground?.(witness)
+    // The router was still answering when this turn routed. Solo keeps that
+    // request running and reads it instead of throwing the answer away: a late
+    // "yes" persists this turn's intent, which is what routes the NEXT turn.
+    // Off the reply path — the group lines and the completion frame are already
+    // out — so it runs in the background and never extends this turn. Scoped to
+    // a late router exactly as the brief says: an on-time answer already routed
+    // this turn, and a late "no" or no answer writes neither key. A group has no
+    // borderline judge and no lexicon carry, so `resolveNsfwIntent` counts the
+    // router's own answer and nothing else.
+    if (route.trace.started && route.trace.fallback === 'late') {
+      // The read owns the router now: `finally` must not cancel it out from under
+      // the pending answer. The background work settles it and cancels after.
+      lateReadOwnsRouter = true
+      const late = (async () => {
+        try {
+          const lateRouterIntent = await router.lateResult(LATE_ROUTER_INTENT_WAIT_MS)
+          const { nsfwIntent, source: nsfwIntentSource } = resolveNsfwIntent({
+            onTimeSexual: false, lateSexual: lateRouterIntent?.sexual,
+            judgedIntent: false, currentTurnScore: 0,
+          })
+          if (nsfwIntent) {
+            await mongoColl.events().updateOne({ _id: event._id },
+              { $set: { nsfw_intent: true, nsfw_intent_source: nsfwIntentSource } })
+          }
+        } catch { /* a missed late answer only leaves the next turn's momentum unarmed */ }
+        finally { router.cancel() }
+      })()
+      deps.onBackground?.(late)
+    }
     return { eventId: idString(event._id), sequence }
   } finally {
-    router.cancel()
+    if (!lateReadOwnsRouter) router.cancel()
     groupLanguageCheck.cancel()
     pickup.cancel()
     const traces = snapshotLLMTrace()
