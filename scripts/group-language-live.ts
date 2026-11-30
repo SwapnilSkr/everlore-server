@@ -474,6 +474,9 @@ const stubVectorStore = {
 
 interface CapturedCall {
   turn: string
+  /** ms from the turn's job hand-off to this request, and to its full body. */
+  started_ms?: number
+  done_ms?: number
   purpose: PurposeKey
   host: string
   path: string
@@ -496,6 +499,8 @@ interface CapturedCall {
 const realFetch = globalThis.fetch.bind(globalThis)
 const blockedHosts: string[] = []
 const httpCalls: CapturedCall[] = []
+/** When the current turn's job was handed off, for per-call offsets. */
+let turnStartedAt = 0
 const fetchFailures: Array<{ turn: string; url: string; error: string }> = []
 /** Requests that actually left this process. A dry run must end at 0. */
 let networkCalls = 0
@@ -732,6 +737,7 @@ const guardedFetchBase = async (input: Parameters<typeof fetch>[0], init?: Param
   }
   const latency = performance.now() - started
   const rawResponse = await response.clone().text()
+  const doneAt = performance.now()
   let text = ''
   let promptTokens = 0
   let completionTokens = 0
@@ -755,6 +761,7 @@ const guardedFetchBase = async (input: Parameters<typeof fetch>[0], init?: Param
   httpCalls.push({ turn: currentTurn, purpose, host: url.hostname, path: url.pathname, model: servedModel, stream: body.stream === true,
     system, user, response: text, rawResponse, cost_usd: cost, prompt_tokens: promptTokens, completion_tokens: completionTokens,
     status: response.status, latency_ms: latency, simulated: false,
+    started_ms: Math.round(started - turnStartedAt), done_ms: Math.round(doneAt - turnStartedAt),
     sections: purpose === 'narration' || purpose === 'adult_narration' || purpose === 'curation' ? promptSections(user) : null })
   // Throwing here is the hard stop even mid-turn. Error responses are not billed.
   charge(cost, purpose, promptTokens, completionTokens, response.ok)
@@ -1140,7 +1147,7 @@ async function selftest(): Promise<void> {
 
     // 6. Witness acceptance bites, each condition (§7).
     const witnessInput = {
-      lines: [{ character_id: 'a', text: 'Jess: tô indo, levo o vinho' }, { character_id: 'b', text: 'Marco: beleza, *sem* pressa' }],
+      lines: [{ character_id: 'a', speaker: 'Jess', text: 'Jess: tô indo, levo o vinho' }, { character_id: 'b', speaker: 'Marco', text: 'Marco: beleza, *sem* pressa' }],
       memberNames: ['Jess', 'Marco', 'Elena'], player: 'Sam', playerInput: 'oi gente',
     }
     const accepted = { player: 'hi everyone', lines: ['Jess: on my way, bringing the wine', 'Marco: cool, *no* rush'], parsed: true, finishReason: 'stop' }
@@ -1416,6 +1423,7 @@ async function runProbe(): Promise<number> {
     const logStart = logs.length
     const started = performance.now()
     turnBegan = started
+    turnStartedAt = started
     const isCatchup = spec.origin === 'catchup'
     const gapStart = isCatchup ? new Date(Date.now() - 45 * 60_000) : undefined
     let result: { eventId: string; sequence: number } | null = null
@@ -1792,6 +1800,11 @@ function writeTiming(lang: 'pt' | 'es' | 'en'): void {
     generated_at: new Date().toISOString(),
   }
   writeFileSync(join(RUN_DIR, 'timing.json'), `${JSON.stringify(data, null, 2)}\n`)
+  // Where a turn's time goes: every real request with its offset from the hand-off.
+  const calls = httpCalls.filter(call => !call.simulated).map(call => ({ turn: call.turn, purpose: call.purpose, stream: call.stream,
+    started_ms: call.started_ms, headers_ms: call.started_ms === undefined ? undefined : Math.round(call.started_ms + call.latency_ms), done_ms: call.done_ms,
+    prompt_tokens: call.prompt_tokens, completion_tokens: call.completion_tokens, model: call.model }))
+  writeFileSync(join(RUN_DIR, 'calls-timing.json'), `${JSON.stringify(calls, null, 2)}\n`)
 }
 
 // ---------------------------------------------------------------- main
