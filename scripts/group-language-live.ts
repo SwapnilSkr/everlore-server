@@ -24,7 +24,7 @@
  *   does cosine search and honours scopes and filters. Pinecone is never touched.
  *   `RAG_RERANK_ENABLED` is off, so the rerank model is never asked.
  * - A ledger at `.agents/probes/group-chat/language/spend.json` tracks real
- *   provider cost for EVERY stage; the cap is $0.15 across all of them. No call
+ *   provider cost for EVERY stage; the cap is $0.20 across all of them. No call
  *   is sent once the reserved total plus that call's upper estimate would pass it.
  *
  * LANGUAGE (how a save is put in a language)
@@ -95,8 +95,8 @@ const RUN_DIR = LANG ? (DRY ? join(LANGUAGE_DIR, 'dry', LANG) : join(LANGUAGE_DI
 const LEDGER_FILE = join(LANGUAGE_DIR, 'spend.json')
 const WORK_DIR = process.env.COMMANDCODE_SCRATCHPAD || join(LANGUAGE_DIR, 'tmp')
 
-/** The cap for ALL stages together (owner, 2026-11-30: "$0.15"). */
-const CAP_USD = 0.15
+/** The cap for ALL stages together (owner, 2026-11-30: "$0.15"; raised to $0.20 the same day for the dialect re-run). */
+const CAP_USD = 0.20
 const INR_PER_USD = 87
 const PLAYER = 'Sam'
 const PLAYER_AGE = 28
