@@ -45,6 +45,16 @@ export interface GroupTurnJob {
   unpromptedCallReserved?: boolean
   directWith?: string
   origin?: GroupOrigin; gapStart?: string; priorTurnId?: string
+  /** An idea tap: the app marked the payload `from_idea: true` (§9). Absent on a
+   *  typed turn, and absent on every job queued before the marker existed. */
+  fromIdea?: true
+}
+
+/** §3: only a typed player line starts the writing check. An idea tap arrives
+ *  as text but is not typed, so its job's `fromIdea` takes it out of the check
+ *  while every other part of the turn still treats it as a player line. */
+export function groupTurnIsTyped(origin: GroupOrigin, fromIdea: boolean | undefined): boolean {
+  return origin === 'player' && !fromIdea
 }
 
 export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: () => number; selfieRng?: () => number; now?: () => Date; onBackground?: (work: Promise<void>) => void } = {}) {
@@ -131,7 +141,10 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
   const pickupEnglish = () => pickup.settled()
   const groupLanguageCheck = startReplyLanguageCheck({
     enabledCodes: enabledGroupReplyLanguages().map(entry => entry.code),
-    isTyped: origin === 'player',
+    // §3: an idea tap is not a typed line even though it arrives as text, so it
+    // never starts the check. §9's `from_idea: true` is the only marker; absent
+    // is typed, as every app before the marker was.
+    isTyped: groupTurnIsTyped(origin, job.data.fromIdea),
     source: instance.reply_language_source,
     checks: Number(instance.reply_language_checks) || 0,
     replyLanguage: effectiveGroupReplyLanguage(instance)?.code,

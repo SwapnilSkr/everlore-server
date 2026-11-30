@@ -342,7 +342,7 @@ await check('detection: starts beside the router, applies before the writers, la
   assert.ok(wait > routerWait && wait > 0, 'the wait must follow the router wait')
   assert.ok(snapshot > wait, 'the writers must see the settled language')
   assert.ok(writers > snapshot, 'the writers must come after the snapshot')
-  assert.ok(source.includes("isTyped: origin === 'player'"))
+  assert.ok(source.includes('isTyped: groupTurnIsTyped(origin, job.data.fromIdea)'))
   assert.ok(source.includes('enabledCodes: enabledGroupReplyLanguages().map(entry => entry.code)'))
   assert.ok(source.includes('groupLanguageCheck.cancel()'), 'the check must be cancelled at turn end')
   const completion = source.indexOf("type: 'generation_complete'")
@@ -351,6 +351,146 @@ await check('detection: starts beside the router, applies before the writers, la
   assert.ok(completion > 0 && lateApply > completion, 'a late answer must land after the completion frame')
   assert.ok(ideas > lateApply, 'the ideas call must read the settled language from the save')
 })
+
+// ── 4b. the idea tap (§9) ───────────────────────────────────────────────────
+// The app marks an idea tap on the group message payload (`from_idea: true`),
+// and §3 skips the writing check for it. These checks drive the REAL socket
+// handler and the REAL dispatch (chat frame → queued job) and the REAL gate, so
+// a dropped or widened field is caught by behaviour, not by a comment.
+{
+  const { mock } = await import('bun:test')
+  const { ObjectId } = await import('mongodb')
+  const iid = new ObjectId().toHexString()
+  const pid = new ObjectId().toHexString()
+  const groupTemplateId = new ObjectId()
+  const worldTemplateId = new ObjectId()
+  const tables: Record<string, Array<Record<string, unknown>>> = {
+    // Both saves answer to this player; `kind` off the template decides which
+    // dispatch path the socket takes.
+    worldInstances: [
+      { _id: new ObjectId(iid), player_id: new ObjectId(pid), template_id: groupTemplateId, group_state: {}, group_context: { player: 'Test Player' } },
+      { _id: new ObjectId(iid), player_id: new ObjectId(pid), template_id: worldTemplateId },
+    ],
+    users: [{ _id: new ObjectId(pid), guest: false }],
+    worldTemplates: [{ _id: groupTemplateId, kind: 'group' }, { _id: worldTemplateId, kind: 'world' }],
+  }
+  let group = true
+  const queued: Array<Record<string, unknown>> = []
+  const collection = (name: string) => ({
+    async findOne() { return group ? tables[name]?.[0] ?? null : tables[name]?.at(-1) ?? null },
+    async updateOne() { return { matchedCount: 1, modifiedCount: 1 } },
+    find() { const cursor = { sort() { return cursor }, limit() { return cursor }, async toArray() { return [] } }; return cursor },
+  })
+  mock.module('../src/config/mongo', () => ({ mongoColl: new Proxy({}, { get: (_t, key) => () => collection(String(key)) }) }))
+  const redis = { async get() { return null }, async set() { return 'OK' }, async del() { return 1 }, async eval() { return 1 },
+    async publish() { return 1 }, async subscribe() { return 1 }, async ping() { return 'PONG' } }
+  mock.module('../src/config/redis', () => ({ getRedisClient: () => redis, getQueueRedisClient: () => redis, getRedisSubscriber: () => redis }))
+  mock.module('../src/queues', () => ({
+    getGenerationQueue: () => ({ add: async (_name: string, data: Record<string, unknown>, options?: { jobId?: string }) => {
+      queued.push(data); return { id: options?.jobId }
+    } }),
+    // The socket's load path reaches these; this audit never does.
+    getMediaQueue: () => ({ add: async () => ({ id: 'media' }) }), getMemoryCurationQueue: () => ({ add: async () => ({ id: 'memory' }) }),
+    getSceneSummaryQueue: () => ({ add: async () => ({ id: 'summary' }) }), getMaintenanceQueue: () => ({ add: async () => ({ id: 'maintenance' }) }),
+    removeQueuedJobsForInstance: async () => {}, QUEUE_RETENTION: { generation: { removeOnComplete: 10, removeOnFail: 10 } },
+  }))
+  mock.module('../src/services/billing.service', () => ({
+    billingService: { reserve: async () => ({ reservation_id: 'fixture-reservation', cost: 0, balance: null }), release: async () => {} },
+  }))
+  mock.module('../src/services/auth.service', () => ({ authService: { getLiveAccess: async () => ({ tier: 'creator', account_status: 'active' }) } }))
+  // The socket pulls in the notification stack for paths this audit never takes;
+  // every export it can ask for is a no-op, so nothing tries to reach FCM.
+  mock.module('../src/services/notifications.service', () => {
+    const noop = async () => undefined
+    return {
+      recordNotification: noop, recordWhatsNewRows: noop, recordDirectMessage: noop, recordSelfieReady: noop,
+      recordFilmReady: noop, recordStoryReply: noop, attachDirectRowEvent: noop, purgeNotificationsForEvents: noop,
+      markWatching: noop, clearWatching: noop, markPlayerOnline: noop, clearPlayerOnline: noop, markThreadRead: noop,
+      markSaveStoryRepliesRead: noop, listNotifications: async () => ({ items: [], unread: 0 }),
+      markNotificationsRead: async () => ({ unread: 0 }), isWatching: async () => false, isPlayerOnline: async () => false,
+      isStoryTurn: () => false, notificationWords: () => [], publicNotification: (row: unknown) => row,
+    }
+  })
+  mock.module('../src/services/last-active.service', () => ({ recordLastActive: () => {} }))
+  mock.module('../src/middleware/rate-limit', () => ({ rateLimit: async () => ({ allowed: true }) }))
+
+  const { playWsService } = await import('../src/services/play-ws.service')
+  const { groupTurnIsTyped } = await import('../worker/processors/group-turn.processor')
+
+  /** One `chat` frame exactly as the app sends it → the job the queue holds. */
+  const chatFrame = async (payload: Record<string, unknown>) => {
+    queued.length = 0
+    const frames: Array<Record<string, unknown>> = []
+    await playWsService.handleMessage({ send: (text: string) => frames.push(JSON.parse(text)), close: () => {},
+      data: { _user: { id: pid, tier: 'creator' }, jwt: { verify: async () => false } } } as never,
+      { action: 'chat', instance_id: iid, payload })
+    assert.equal(frames[0]?.type, 'ack', JSON.stringify(frames))
+    return queued[0] as Record<string, unknown>
+  }
+
+  await check('idea tap: only a literal `true` in the payload reaches the job', async () => {
+    // Exactly what the app sends on a tap (everlore: `sendChat(..., fromIdea: true)`).
+    assert.equal((await chatFrame({ message: 'Oi.', from_idea: true })).fromIdea, true)
+    for (const value of [undefined, false, 'yes', 'true', 1, 0, {}, [], null]) {
+      const job = await chatFrame({ message: 'Oi.', from_idea: value })
+      assert.ok(!('fromIdea' in job), `from_idea: ${JSON.stringify(value)} must count as typed`)
+    }
+    // Only a group save gets it: a solo turn is untouched by the app's marker.
+    group = false
+    try { assert.ok(!('fromIdea' in await chatFrame({ message: 'Oi.', from_idea: true }))) } finally { group = true }
+    // The dispatch's own rule, independent of the socket: only `true`, only a group.
+    const { fromIdeaTap, groupIdeaTapJobFields } = await import('../src/services/generation.service')
+    assert.equal(fromIdeaTap(true), true)
+    for (const value of [false, 'yes', 'true', 1, 0, {}, null, undefined]) assert.equal(fromIdeaTap(value), undefined)
+    assert.deepEqual(groupIdeaTapJobFields(true, true), { fromIdea: true })
+    assert.deepEqual(groupIdeaTapJobFields(false, true), {})
+    assert.deepEqual(groupIdeaTapJobFields(true, 'yes'), {})
+  })
+
+  await check('idea tap: a typed turn’s job is byte-identical to before the marker', async () => {
+    const typed = await chatFrame({ message: 'Oi.' })
+    assert.ok(!('fromIdea' in typed))
+    // A tap carries the same job plus exactly one key, and nothing else differs.
+    const tap = await chatFrame({ message: 'Oi.', from_idea: true })
+    assert.deepEqual(Object.keys(tap).sort(), [...Object.keys(typed), 'fromIdea'].sort())
+    const stable = (job: Record<string, unknown>) => Object.fromEntries(Object.entries(job).filter(([key]) => key !== 'requestedAt' && key !== 'fromIdea'))
+    assert.deepEqual(stable(tap), stable(typed))
+    // The keys the queue always had on this path, so a widened job would show here.
+    assert.deepEqual(Object.keys(typed).sort(), ['billingReservationId', 'guestSession', 'instanceId', 'isContinuation',
+      'playerId', 'priorTurnId', 'requestedAt', 'session', 'timeAdvance', 'userMessage', 'userNsfwEnabled', 'worldAction'].sort())
+    assert.equal(typed.billingReservationId, 'fixture-reservation')
+  })
+
+  await check('idea tap: no language check on a tap; the same text typed checks', async () => {
+    // The exact input the processor builds, for a job the socket actually queued.
+    const reason = (job: Record<string, unknown>) => {
+      let calls = 0
+      const started = startReplyLanguageCheck({ enabledCodes: ALL, isTyped: groupTurnIsTyped('player', job.fromIdea as true | undefined),
+        checks: 0, text: String(job.userMessage) }, { enabledCodes: ALL, transport: async () => { calls++; return answer('pt', null) } })
+      started.cancel()
+      return { started: started.started, calls }
+    }
+    assert.deepEqual(reason(await chatFrame({ message: 'Oi.', from_idea: true })), { started: false, calls: 0 })
+    assert.deepEqual(reason(await chatFrame({ message: 'Oi.' })), { started: true, calls: 1 })
+    // `from_idea: "yes"` is no marker: it checks, exactly as before the app existed.
+    assert.deepEqual(reason(await chatFrame({ message: 'Oi.', from_idea: 'yes' })), { started: true, calls: 1 })
+    // Only a player line is typed at all; the marker never makes another origin typed.
+    assert.equal(groupTurnIsTyped('unprompted', undefined), false)
+    assert.equal(groupTurnIsTyped('catchup', true), false)
+    assert.equal(groupTurnIsTyped('player', undefined), true)
+    assert.equal(groupTurnIsTyped('player', true), false)
+  })
+
+  await check('idea tap: the processor gates on the job’s own marker', async () => {
+    const processor = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+    assert.equal((processor.match(/isTyped: groupTurnIsTyped\(origin, job\.data\.fromIdea\)/g) ?? []).length, 1,
+      'the check must read this job’s fromIdea')
+    assert.ok(!/isTyped: origin === 'player'\b/.test(processor), 'the marker must be part of the gate')
+    const socket = await readFile(new URL('../src/services/play-ws.service.ts', import.meta.url), 'utf8')
+    assert.equal((socket.match(/payload\.from_idea === undefined \? \{\} : \{ fromIdea: payload\.from_idea \}/g) ?? []).length, 1,
+      'the socket must forward the payload marker')
+  })
+}
 
 // ── 5. reply ideas ───────────────────────────────────────────────────────────
 await check('ideas: pairs give the player local only', () => {
@@ -624,6 +764,14 @@ async function runBites() {
       edits: [[processor, "'preferences.reply_language_written'", "'preferences.reply_language_writtenX'"]] },
     { name: 'detection: the wait is not the capped one', check: 'detection: starts beside the router, applies before the writers, lands next turn otherwise',
       edits: [[processor, 'await groupLanguageCheck.waitAtPrompt(groupLanguageStartedAt)', 'await groupLanguageCheck.waitAtPrompt(0)']] },
+    { name: 'idea tap: the processor ignores the job marker', check: 'idea tap: no language check on a tap; the same text typed checks',
+      edits: [[processor, 'return origin === \'player\' && !fromIdea', 'return origin === \'player\'']] },
+    { name: 'idea tap: the check ignores the job’s marker', check: 'idea tap: the processor gates on the job’s own marker',
+      edits: [[processor, 'isTyped: groupTurnIsTyped(origin, job.data.fromIdea)', 'isTyped: origin === \'player\'']] },
+    { name: 'idea tap: the socket drops the payload field', check: 'idea tap: only a literal `true` in the payload reaches the job',
+      edits: [['src/services/play-ws.service.ts', '            ...(payload.from_idea === undefined ? {} : { fromIdea: payload.from_idea }),\n', '']] },
+    { name: 'idea tap: the dispatch accepts a non-true value', check: 'idea tap: only a literal `true` in the payload reaches the job',
+      edits: [['src/services/generation.service.ts', 'return value === true ? true : undefined', 'return value ? true : undefined']] },
     { name: 'ideas: the player is given the English half', check: 'ideas: pairs give the player local only',
       edits: [[ideas, 'kept.push(local)', 'kept.push(en)']] },
     { name: 'ideas: the guard is not run', check: 'ideas: the grounding guard reads the English half',

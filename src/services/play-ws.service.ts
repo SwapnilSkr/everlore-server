@@ -312,7 +312,7 @@ export const playWsService = {
         try {
           const kind = (data as { kind?: unknown }).kind
           const directWith = (data as { direct_with?: unknown }).direct_with
-          const payload = (data as { payload?: { message?: string } }).payload
+          const payload = (data as { payload?: { message?: string; from_idea?: unknown } }).payload
           const message = payload?.message
           if (!message || typeof message !== 'string' || message.length === 0 || message.length > 4000) {
             await releaseGenerationLock(redis, lockKey, turnId)
@@ -329,6 +329,9 @@ export const playWsService = {
             userMessage: message,
             ...(directWith === undefined ? {} : { directWith }),
             ...(kind === undefined ? {} : { kind }),
+            // §9: an idea tap's marker travels unchanged; `dispatch` decides what
+            // counts, and only for a group. A typed frame omits it entirely.
+            ...(payload.from_idea === undefined ? {} : { fromIdea: payload.from_idea }),
             billingReservationId: reservation.reservation_id,
             turnId,
             priorTurnId: locked.priorTurnId,

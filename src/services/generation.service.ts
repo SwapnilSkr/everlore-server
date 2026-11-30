@@ -23,6 +23,22 @@ import { screenPlayerInputIn } from '../utils/input-guard-languages'
 import { HttpError } from '../utils/http-error'
 import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../utils/adult-consent'
 
+/**
+ * An idea tap (group-reply-language §9) marks its message payload `from_idea:
+ * true` so §3's writing detection can skip it. The marker is additive and
+ * optional (old apps omit it), so only that literal counts: anything else is a
+ * typed turn and runs the check as today.
+ */
+export function fromIdeaTap(value: unknown): true | undefined {
+  return value === true ? true : undefined
+}
+
+/** The job fields an idea tap adds, and nothing at all for a typed turn or a
+ *  solo save: those jobs stay byte-identical to before the marker existed. */
+export function groupIdeaTapJobFields(group: boolean, value: unknown): { fromIdea?: true } {
+  return group && fromIdeaTap(value) ? { fromIdea: true } : {}
+}
+
 const users = () => mongoColl.users()
 const worldInstances = () => mongoColl.worldInstances()
 const worldTemplates = () => mongoColl.worldTemplates()
@@ -45,6 +61,8 @@ export const generationService = {
     priorTurnId?: string
     kind?: unknown
     directWith?: unknown
+    /** The message payload said this line is an idea tap, not typed (group only). */
+    fromIdea?: unknown
   }) {
     const { instanceId, playerId, userMessage, isContinuation = false, timeAdvance, worldAction, billingReservationId } = params
 
@@ -100,6 +118,7 @@ export const generationService = {
           worldAction,
           ...(directWith === undefined ? {} : { directWith }),
           ...(params.kind === 'action' ? { kind: 'action' } : {}),
+          ...groupIdeaTapJobFields(session.kind === 'group', params.fromIdea),
           requestedAt,
           session,
           userNsfwEnabled,
