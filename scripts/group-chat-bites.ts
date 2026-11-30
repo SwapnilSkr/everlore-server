@@ -33,7 +33,7 @@ const mutations: Mutation[] = [
   { name: 'world limit ordinary admission bypassed', check: 'world limit ordinary saves', edits: [['src/services/instance.service.ts', 'if (instanceCount >= limits.max_instances)', 'if (false)']] },
   { name: 'world limit ordinary capacity off by one', check: 'world limit ordinary saves', edits: [['src/services/instance.service.ts', 'if (instanceCount >= limits.max_instances)', 'if (instanceCount > limits.max_instances)']] },
 
-  { name: 'actions summary sees speech', check: 'actions transcript', edits: [['worker/processors/summary.processor.ts', 'groupMessages([event], groupInstance.group_context!.player, members, groupBatch?.thread)', 'groupMessages([event], groupInstance.group_context!.player, members, groupBatch?.thread).map(line => ({ ...line, name: groupInstance.group_context!.player }))']] },
+  { name: 'actions summary sees speech', check: 'actions transcript', edits: [['worker/processors/summary.processor.ts', 'groupWitnessMessages([event], groupInstance.group_context!.player, members, groupBatch?.thread)', 'groupWitnessMessages([event], groupInstance.group_context!.player, members, groupBatch?.thread).map(line => ({ ...line, name: groupInstance.group_context!.player }))']] },
   { name: 'actions direct read only block sees speech', check: 'actions transcript', edits: [[prompt, 'input.groupContext.map(line => `${line.name}: ${line.text}`)', "input.groupContext.map(line => `${line.name.replace(/ did this$/, '')}: ${line.text}`)"]] },
   { name: 'actions adult routing lost', check: 'actions adult', edits: [[worker, 'const adult = carried && !factQuestion', 'const adult = false']] },
   { name: 'actions consent off reaches adult model', check: 'actions adult', edits: [[worker, 'template.model_preferences?.narration_sfw || AI_MODELS.narrationSfw', 'AI_MODELS.groupNsfw']] },
@@ -666,7 +666,7 @@ const mutations: Mutation[] = [
   { name: 'pin speaker ignored', check: 'memory pins include', edits: [[worker, 'speakers: selected.map(member => member.name), thread: directWith, enabled:', 'speakers: [], enabled:']] },
   { name: 'pin cap too few', check: 'memory pins include', edits: [['src/services/group-chat/memory.ts', '.slice(0, 5)', '.slice(0, 4)']] },
   { name: 'pin cap too many', check: 'memory pins include', edits: [['src/services/group-chat/memory.ts', '.slice(0, 5)', '.slice(0, 6)']] },
-  { name: 'rag history query truncated', check: 'memory query uses', edits: [[worker, 'messagesFromEvents(recent).slice(-3)', 'messagesFromEvents(recent).slice(-1)']] },
+  { name: 'rag history query truncated', check: 'memory query uses', edits: [[worker, 'groupWitnessMessages(recent, config.player, members, directWith, true).slice(-3)', 'groupWitnessMessages(recent, config.player, members, directWith, true).slice(-1)']] },
   { name: 'rag entity ids omitted', check: 'memory query uses', edits: [[worker, 'namedEntities.map(entity => idString(entity._id))', '[]']] },
   { name: 'rag named hint ignored', check: 'memory query uses', edits: [[worker, ' || (!directWith && mentionsMember(userMessage, member.name))', '']] },
   { name: 'adult source provenance ignored', check: 'memory adult sourced', edits: [['src/services/group-chat/memory.ts', "cited.every(event => event.type !== 'intimate')", 'true']] },

@@ -2,7 +2,9 @@ import { groupPlayerLine, groupLineText, groupSpeaker, GROUP_ACTION_RULE } from 
 import { curateGroupBonds } from '../../src/services/group-chat/bonds'
 import { GROUP_CURATION_SCHEMA, filterGroupAtomAudiences, closeGroupThreads, groupMemoryTextKey, missedDetailAtoms, dropAdultWriterClaims, refileSpokenFacts, clearEverydayAdultMarks, uncoveredAdultEvents, adultRetryAtoms, adultLineAtoms } from '../../src/services/group-chat/curation'
 import { loadGroupMembers } from '../../src/services/group-chat/instance'
-import { allowedGroupMemories, deriveGroupAudience, groupMemoryMayMerge, withGroupMemoryLease, loadGroupBatch, groupMessages, groupEventsLive, advanceGroupWatermark, type GroupMemoryBatch } from '../../src/services/group-chat/memory'
+import { allowedGroupMemories, deriveGroupAudience, groupMemoryMayMerge, withGroupMemoryLease, loadGroupBatch, groupWitnessMessages, groupEventsLive, advanceGroupWatermark, type GroupMemoryBatch } from '../../src/services/group-chat/memory'
+import { ensureGroupWitness } from '../../src/services/group-chat/witness'
+import { effectiveGroupReplyLanguage } from '../../src/utils/reply-language'
 import { log } from '../../src/utils/logger'
 import { runBackgroundLLMTrace } from '../../src/services/llm-trace.service'
 import { ObjectId } from 'mongodb'
@@ -469,14 +471,38 @@ export async function memoryProcessor(job: Job) {
   return runBackgroundLLMTrace({ instance_id: job.data.instanceId, player_id: job.data.playerId,
     event_id: job.data.eventId }, () => job.data.groupMemory ? withGroupMemoryLease(job.data.instanceId, 'memory', () => groupMemoryWork(job)) : memoryWork(job))
 }
+
+/**
+ * §7 ensure-before-read: every event of a batch is given its hidden English copy
+ * before this reader reads a word, so a memory job can never race the background
+ * copy and read a non-English line as English. An English chat, or a copy already
+ * stored, makes no call.
+ */
+export async function witnessBatchLanguage(batch: {
+  instance: import('../../src/models/world-instance.model').WorldInstanceDoc; events: import('../../src/models/world-event.model').WorldEventDoc[]
+}, members: Array<{ id: string; name: string }>): Promise<boolean> {
+  const language = effectiveGroupReplyLanguage(batch.instance)
+  if (!language) return false
+  const player = batch.instance.group_context?.player ?? ''
+  for (const event of batch.events) {
+    await ensureGroupWitness(event, { language, memberNames: members.map(member => member.name), player,
+      premise: [batch.instance.group_context?.static_prompt, batch.instance.group_context?.topics?.join('\n')].filter(Boolean).join('\n') })
+  }
+  return true
+}
+
 async function groupMemoryWork(job: Job) {
   const batch = await loadGroupBatch(parseObjectId(job.data.instanceId), parseObjectId(job.data.eventId), 'curated_through_sequence')
   if (!batch) return { skipped: 'group_batch_obsolete' }
   const members = await loadGroupMembers(batch.instance)
-  const messages = batch.events.flatMap(event => groupMessages([event], batch.instance.group_context!.player, members, batch.thread)
+  // §7: this reader decides what happened, so it reads the hidden English copy of
+  // every non-English event. A copy the background job has not made yet is made
+  // here first, so the batch can never read a non-English line as English.
+  const witness = await witnessBatchLanguage(batch, members)
+  const messages = batch.events.flatMap(event => groupWitnessMessages([event], batch.instance.group_context!.player, members, batch.thread)
     .map(line => ({ ...line, name: groupSpeaker(line), eventId: event._id, adult: event.type === 'intimate', number: 0 })))
     .map((line, index) => ({ ...line, number: index + 1 }))
-  const group: GroupMemoryBatch = { player: batch.instance.group_context!.player, messages, events: batch.events, through: batch.through, overlap: batch.overlap, ...(batch.thread === undefined ? {} : { thread: batch.thread }) }
+  const group: GroupMemoryBatch = { player: batch.instance.group_context!.player, messages, events: batch.events, through: batch.through, overlap: batch.overlap, ...(batch.thread === undefined ? {} : { thread: batch.thread }), ...(witness ? { witness: true } : {}) }
   try {
     const result = await memoryWork(job, group)
     const freshEvents = batch.events.slice(batch.overlap)

@@ -17,6 +17,7 @@
     "audit:intent-router": "bun --no-env-file run scripts/intent-router-audit.ts",
     "audit:group-chat": "bun --no-env-file run scripts/group-chat-audit.ts",
     "audit:group-reply-language": "bun --no-env-file run scripts/group-reply-language-audit.ts",
+    "audit:group-witness-readers": "bun --no-env-file run scripts/group-witness-readers-audit.ts",
     "audit:notifications": "bun --no-env-file run scripts/notifications-audit.ts",
     "audit:group-chat-bites": "bun --no-env-file run scripts/group-chat-bites.ts",
     "audit:update-nudge": "bun --no-env-file run scripts/update-nudge-audit.ts",

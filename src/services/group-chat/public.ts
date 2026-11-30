@@ -91,8 +91,11 @@ export function publicGroupData<T>(value: T, now = new Date()): T {
   const state = (value as { group_state?: GroupState }).group_state
   const extra = env.GROUP_NOTIFICATIONS_ENABLED && state ? { pending_from: groupPendingFrom(state, now) } : {}
   const history = historyRead(value as Record<string, unknown>, now)
+  // The hidden English copy of a non-English turn is the server's, never the app's
+  // (group-reply-language §7). Both keys go, wherever they sit: a turn, a list row,
+  // a loaded instance, a completion frame, a notification payload.
   const output = { ...Object.fromEntries(Object.entries(value).filter(([key]) =>
-    !['group_selfies', 'dm_with', 'private_to', 'start_bond', 'intimacy', 'voice', 'wants', 'talkativeness', 'topics', 'group_state', 'group_state_after', 'group_context', 'group_template_id', 'cost', 'cost_usd', 'tame', 'crossed_lines', 'scene_members', 'tame_members', 'pending_direct', 'scheduled_at', 'notified_at', 'last_direct_notified_at', 'group_notification_usage', 'reply_ideas'].includes(key),
+    (!['group_selfies', 'dm_with', 'private_to', 'start_bond', 'intimacy', 'voice', 'wants', 'talkativeness', 'topics', 'group_state', 'group_state_after', 'group_context', 'group_template_id', 'cost', 'cost_usd', 'tame', 'crossed_lines', 'scene_members', 'tame_members', 'pending_direct', 'scheduled_at', 'notified_at', 'last_direct_notified_at', 'group_notification_usage', 'reply_ideas'].includes(key)) && key !== 'witness' && key !== 'witness_status',
   ).map(([key, entry]) => [key, key === 'seed_cast_snapshot' ? withoutCastFields(entry, ['portrait', 'first_texts', 'statuses'], now)
     : key === 'seed_cast' ? withoutCastFields(entry, ['first_texts', 'statuses'], now)
     : key === 'lines' && Array.isArray(entry) ? entry.map(line => publicGroupLine(line, selfies, now)) : publicGroupData(entry, now)])), ...extra } as T

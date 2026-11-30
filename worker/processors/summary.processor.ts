@@ -1,5 +1,7 @@
-import { withGroupMemoryLease, loadGroupBatch, groupMessages, groupEventsLive, advanceGroupWatermark, groupSummarySources, validGroupThread } from '../../src/services/group-chat/memory'
+import { withGroupMemoryLease, loadGroupBatch, groupWitnessMessages, groupEventsLive, advanceGroupWatermark, groupSummarySources, validGroupThread } from '../../src/services/group-chat/memory'
 import { loadGroupMembers } from '../../src/services/group-chat/instance'
+import { ensureGroupWitness } from '../../src/services/group-chat/witness'
+import { effectiveGroupReplyLanguage } from '../../src/utils/reply-language'
 import { runBackgroundLLMTrace } from '../../src/services/llm-trace.service'
 import { ObjectId } from 'mongodb'
 import { Job } from 'bullmq'
@@ -112,7 +114,15 @@ async function summaryWork(job: Job) {
 
   const groupInstance = groupBatch?.instance || (events.some(event => event.data.lines !== undefined) ? await mongoColl.worldInstances().findOne({ _id: instanceOid, group_state: { $exists: true } }) : null)
   const members = groupInstance ? await loadGroupMembers(groupInstance) : []
-  const conversationText = groupInstance ? events.filter(event => event.data.dm_with === groupBatch?.thread).map(event => `[Turn ${event.sequence}]\n${groupMessages([event], groupInstance.group_context!.player, members, groupBatch?.thread).map(line => `${line.name}: ${line.text}`).join('\n')}`).join('\n\n') : storySummarySource(events)
+  // §7 ensure-before-read: a group summary decides what happened, so it reads the
+  // hidden English copy of every non-English event, made here first if the
+  // background job has not stored it yet.
+  if (groupInstance) {
+    const language = effectiveGroupReplyLanguage(groupInstance)
+    if (language) for (const event of events) await ensureGroupWitness(event, { language, memberNames: members.map(member => member.name),
+      player: groupInstance.group_context!.player, premise: groupInstance.group_context?.static_prompt })
+  }
+  const conversationText = groupInstance ? events.filter(event => event.data.dm_with === groupBatch?.thread).map(event => `[Turn ${event.sequence}]\n${groupWitnessMessages([event], groupInstance.group_context!.player, members, groupBatch?.thread).map(line => `${line.name}: ${line.text}`).join('\n')}`).join('\n\n') : storySummarySource(events)
 
   const summaryResult = await callLLM({
     purpose: 'scene_summary',

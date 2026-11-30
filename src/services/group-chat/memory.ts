@@ -8,6 +8,7 @@ import type { WorldEventDoc } from '../../models/world-event.model'
 import type { MemoryDoc } from '../../models/memory.model'
 import type { GroupMember, NamedLine } from './types'
 import { contentWords } from './lines'
+import { groupWitnessOf } from './witness'
 
 export const GROUP_MEMORY_CADENCE = 5
 export const GROUP_SUMMARY_CADENCE = 12
@@ -19,7 +20,7 @@ export const GROUP_ADULT_DIRECT_LINES = 6
 const GROUP_RAISED_WORD_MAX_ATOMS = 3
 export type GroupWatermark = 'curated_through_sequence' | 'summarized_through_sequence'
 export interface GroupMemoryMessage extends NamedLine { number: number; eventId: ObjectId; adult: boolean }
-export interface GroupMemoryBatch { player: string; messages: GroupMemoryMessage[]; events: WorldEventDoc[]; through: number; thread?: string; overlap?: number }
+export interface GroupMemoryBatch { player: string; messages: GroupMemoryMessage[]; events: WorldEventDoc[]; through: number; thread?: string; overlap?: number; witness?: boolean; instance?: import('../../models/world-instance.model').WorldInstanceDoc }
 
 /** Undefined is the group thread; malformed stored audiences fail closed. */
 export function validGroupThread(thread: unknown): thread is string | undefined {
@@ -50,6 +51,34 @@ export function groupMessages(events: WorldEventDoc[], player: string, members: 
         text: `${member.name} sent a picture of themselves ${thread === undefined ? 'to the group' : `to ${player} in this private chat`}.`, picture_sent: true as const }] : [])]
     }),
   ])
+}
+
+/**
+ * The same transcript, read through the hidden English copy (group-reply-language
+ * §7). `curation`, `summary` and the moved checks read THIS; writers, reports and
+ * every native read left in the audit keep `groupMessages` on the native text.
+ * Recurses through every event of the batch, so each line's copy is its own,
+ * never another turn's.
+ */
+export function groupWitnessMessages(events: WorldEventDoc[], player: string, members: GroupMember[], thread?: string, pictures = false): Array<NamedLine & { picture_sent?: true }> {
+  return events.filter(event => validGroupThread(thread) && event.data.dm_with === thread).flatMap(event => {
+    const view = groupWitnessOf(event)
+    const native = event.data.lines || []
+    // The copy is by INDEX with `data.lines` (§7: "lines by index, same order"),
+    // so a member who wrote three messages keeps all three, each its own copy.
+    const englishAt = (index: number): string => view.lines[index]?.text ?? native[index].text
+    return [
+      ...(view.player_input ? [groupPlayerLine(player, view.player_input, event.data.player_action)] : []),
+      ...native.flatMap((line, index) => {
+        const member = members.find(member => member.id === line.character_id)
+        if (!member) return []
+        const text = englishAt(index)
+        const sent = pictures && event.data.group_selfies?.[groupLineId(line)]?.status === 'ready'
+        return [{ name: member.name, text }, ...(sent ? [{ name: member.name,
+          text: `${member.name} sent a picture of themselves ${thread === undefined ? 'to the group' : `to ${player} in this private chat`}.`, picture_sent: true as const }] : [])]
+      }),
+    ]
+  })
 }
 
 function groupWatermarkPath(watermark: GroupWatermark, thread?: string) {
@@ -167,27 +196,32 @@ export async function groupWriterSummaries(instanceId: ObjectId, candidates: Arr
   return allowed
 }
 
-/** A plain question about a stored everyday fact, tested the way an adult prompt finds facts. */
-export async function groupLineRaisesFact(input: { instanceId: ObjectId; player: string; speakers: string[]; thread?: string; line: string }) {
+/** A plain question about a stored everyday fact, tested the way an adult prompt finds facts.
+ * A non-English chat compares in English (§7): `englishLine` is the pickup copy of the
+ * player's line once it settled, else the native `line` as today. */
+export async function groupLineRaisesFact(input: { instanceId: ObjectId; player: string; speakers: string[]; thread?: string; line: string; englishLine?: string }) {
   const people = ['player', input.player, ...input.speakers]
   const candidates = await mongoColl.memories().find({ instance_id: input.instanceId, is_archived: false,
     $or: [{ subjects: { $in: people } }, { objects: { $in: people } }],
   }).sort({ updated_at: -1 }).limit(200).toArray()
   const allowed = await allowedGroupMemories(input.instanceId, candidates, input.thread, true)
-  return raisedMemories(input.line, allowed.filter(memory => memory.explicit_fact !== true), people).length > 0
+  return raisedMemories(input.englishLine ?? input.line, allowed.filter(memory => memory.explicit_fact !== true), people).length > 0
 }
 
 /** Words of a player's question that only a thread this writer can't see explains. Only the
  * player's own words come back, so the prompt and filter using them can't carry the secret.
- * Questions don't count as knowing: asking twice about a locker doesn't explain it. */
-export async function groupHiddenWords(input: { instanceId: ObjectId; thread?: string; line: string; people: string[]; known: string[]; lines: NamedLine[] }) {
+ * Questions don't count as knowing: asking twice about a locker doesn't explain it.
+ * A non-English chat compares in English (§7): `englishLine` is the pickup copy once it
+ * settled (the question word too), else the native `line` as today. */
+export async function groupHiddenWords(input: { instanceId: ObjectId; thread?: string; line: string; englishLine?: string; people: string[]; known: string[]; lines: NamedLine[] }) {
   if (!input.line.trim().endsWith('?')) return []
+  const question = input.englishLine ?? input.line
   const hidden = await mongoColl.memories().find({ instance_id: input.instanceId, is_archived: false,
     private_to: input.thread === undefined ? { $exists: true } : { $exists: true, $ne: input.thread } }, { projection: { text: 1 } }).limit(200).toArray()
   if (!hidden.length) return []
   const held = contentWords(hidden.map(memory => memory.text).join('\n'))
   const known = contentWords([...input.known, ...input.lines.filter(line => !line.text.trim().endsWith('?')).map(line => line.text), ...input.people].join('\n'))
-  return [...contentWords(input.line)].filter(word => held.has(word) && !known.has(word))
+  return [...contentWords(question)].filter(word => held.has(word) && !known.has(word))
 }
 
 /** RAG is shared with story worlds; group calls verify every returned atom against Mongo. */

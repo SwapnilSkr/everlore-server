@@ -68,7 +68,9 @@ export function buildGroupBondRequest(group: GroupMemoryBatch, members: GroupMem
   }
 }
 
-/** Source attribution is structural; a real quote from someone else's line cannot move a bond. */
+/** Source attribution is structural; a real quote from someone else's line cannot move a bond.
+ * A non-English chat's request was built from the English copy, so the quote is matched
+ * against the same English line (§7); the delta and adult flag are language-free. */
 export function acceptedBondChanges(raw: unknown, group: GroupMemoryBatch, members: GroupMember[]) {
   const accepted = new Map<string, { member: GroupMember; deltas: Partial<RelationshipMeters>; evidence: string[]; adult: boolean; sequence: number }>()
   const changes = raw && typeof raw === 'object' && 'changes' in raw ? raw.changes : undefined

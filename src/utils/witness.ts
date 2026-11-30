@@ -25,6 +25,32 @@ export interface TurnWitness {
   choices?: ChoiceEnglish[]
 }
 
+/** One member line's English text, by index with `data.lines`. */
+export interface GroupWitnessLine {
+  character_id: string
+  text: string
+}
+
+/**
+ * The hidden English copy of a non-English group turn (contract:
+ * `everlore-docs/phases/group-reply-language.md` §7). `data.player_input` and
+ * `data.lines` stay native; readers that decide what happened use the copy.
+ */
+export interface GroupWitness {
+  /** The chat's language code (the registry code, e.g. `pt`). */
+  lang?: string
+  /** The player's typed line, translated. Empty on an unprompted or catch-up turn. */
+  player_input: string
+  /** Member lines in `data.lines` order. */
+  lines: GroupWitnessLine[]
+}
+
+/** What a reader consumes instead of the event's native text. */
+export interface GroupWitnessView {
+  player_input: string
+  lines: GroupWitnessLine[]
+}
+
 /**
  * A replay variant keeps the prose and its choices (§7) plus the English player
  * text, so a variant that is selected or re-run carries the same English the

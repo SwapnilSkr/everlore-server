@@ -171,8 +171,10 @@ export interface EventDataDoc {
   player_narration_facts?: string[]
   /** The hidden English copy of a non-English turn (§4). `ai_response` and
    *  `player_input` above stay native; readers that decide what happened use
-   *  `witnessOf(event)`. */
-  witness?: TurnWitness
+   *  `witnessOf(event)` on a story turn, `groupWitnessOf(event)` on a group one.
+   *  A group turn carries `{ lang, player_input, lines }` instead of prose
+   *  (`group-reply-language.md` §7). */
+  witness?: TurnWitness | import('../utils/witness').GroupWitness
   /** Set when the witness could not be made: extractors read native, as before. */
   witness_status?: 'failed'
   /** Private, temporary behavioral residue from the player's input. */

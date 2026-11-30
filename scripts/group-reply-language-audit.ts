@@ -35,6 +35,7 @@ import {
   shouldStartReplyLanguageCheck,
   startReplyLanguageCheck,
 } from '../worker/lib/reply-language-check'
+import { buildGroupWitnessRequest, groupWitnessEventFields, groupWitnessProblem, runGroupWitness, startGroupPickupCopy } from '../src/services/group-chat/witness'
 
 const ALL = ['pt', 'es']
 const PT = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ALL, ALL) as ReplyLanguageEntry
@@ -434,6 +435,133 @@ await check("identity: the group-chat audit's English pins are unchanged", async
   }
 })
 
+// ── 7. the witness (group-reply-language §7; brief rl-gc-2) ─────────────────
+const PT_WITNESS = { code: 'pt', name: 'Brazilian Portuguese' }
+const witnessInput = {
+  language: PT_WITNESS,
+  playerInput: 'Você demorou.',
+  lines: [{ character_id: 'm1', text: 'Desculpa, me distraí.' }, { character_id: 'm2', text: 'Mara: *riu* Foi mal.' }],
+  memberNames: ['Elena', 'Mara'],
+  player: 'Jogador',
+}
+const goodCopy = () => ({ content: JSON.stringify({ player: 'You took your time.', lines: ['Sorry, I got distracted.', 'Mara: *laughs* My bad.'] }), finishReason: 'stop' })
+/** Try a candidate through the real acceptance check. */
+const accept = (candidate: Record<string, unknown>) => groupWitnessProblem(witnessInput as never,
+  { player: 'x', lines: witnessInput.lines.map(line => line.text), parsed: true, finishReason: 'stop', ...candidate } as never)
+
+await check('witness: a faithful copy is accepted and keeps the lines by index', async () => {
+  const outcome = await runGroupWitness(witnessInput as never, { call: async () => goodCopy() })
+  assert.equal(outcome.status, 'accepted')
+  assert.deepEqual((outcome as { witness: unknown }).witness, {
+    lang: 'pt', player_input: 'You took your time.',
+    lines: [{ character_id: 'm1', text: 'Sorry, I got distracted.' }, { character_id: 'm2', text: 'Mara: *laughs* My bad.' }],
+  })
+})
+
+await check('witness: an English chat makes no call and stores nothing', async () => {
+  let calls = 0
+  const outcome = await runGroupWitness({ ...witnessInput, language: undefined } as never, { call: async () => { calls++; return goodCopy() } })
+  assert.equal(outcome.status, 'not_needed')
+  assert.equal(calls, 0)
+  assert.deepEqual(groupWitnessEventFields(outcome), {})
+})
+
+await check('witness acceptance: each condition refuses, and both attempts are made', async () => {
+  // finish reason not stop
+  assert.equal(accept({ finishReason: 'length', lines: ['Elena: a', 'Mara: b'] }), 'finish')
+  // lines count differs from the native count
+  assert.equal(accept({ lines: ['Only one.'] }), 'lines')
+  // a member's name missing from its line
+  assert.equal(accept({ lines: ['Sorry, I got distracted.', 'My bad.'] }), 'names')
+  // the player's line lost its name? no — the player name is in the player field only
+  // marker count differs per line
+  assert.equal(accept({ lines: ['Sorry, I got distracted.', 'Mara: My bad.'] }), 'markers')
+  // an empty line where the native has one
+  assert.equal(accept({ lines: ['Sorry, I got distracted.', '   '] }), 'emptiness')
+  // length ratio below 0.4: on a short native block, a faithful-shaped English is
+  // far too long. Both names kept, so `names` passes and only `length` trips.
+  const shortInput = { ...witnessInput, playerInput: 'Oi.', lines: [{ character_id: 'm1', text: 'Elena: oi.' }, { character_id: 'm2', text: 'Mara: oi.' }] }
+  assert.equal(groupWitnessProblem(shortInput as never,
+    { player: 'Hello there, how are you.', lines: ['Elena: hello there, how are you.', 'Mara: hello there, how are you.'] }), 'length')
+  // identical to the native: on a fixture with no speaker prefix the two compare
+  // equal, so the `unchanged` refusal is the one that fires.
+  const sameInput = { ...witnessInput, playerInput: 'Olá, tudo bem com você?', lines: [{ character_id: 'm1', text: 'Estou bem, obrigado.' }, { character_id: 'm2', text: 'Também estou bem hoje.' }] }
+  assert.equal(groupWitnessProblem(sameInput as never,
+    { player: 'Olá, tudo bem com você?', lines: ['Estou bem, obrigado.', 'Também estou bem hoje.'] }), 'unchanged')
+})
+
+await check('witness acceptance: each condition is exercised through the retry, then failure', async () => {
+  // Every attempt refused: the outcome is `rejected` with the last reason and both
+  // models were tried (one retry).
+  let calls = 0
+  const outcome = await runGroupWitness(witnessInput as never, { call: async () => { calls++; return { content: '{}', finishReason: 'stop' } } })
+  assert.equal(outcome.status, 'rejected')
+  assert.equal(calls, 2, 'one attempt on the witness model, one retry on the metadata model')
+  assert.deepEqual(groupWitnessEventFields(outcome), { witness_status: 'failed' })
+})
+
+await check('witness: a transport failure reads as finish and never throws', async () => {
+  const outcome = await runGroupWitness(witnessInput as never, { call: async () => { throw new Error('host down') } })
+  assert.equal(outcome.status, 'rejected')
+  assert.equal((outcome as { reason: string }).reason, 'finish')
+})
+
+await check('witness: the call names the language, the members and the shape', () => {
+  const request = buildGroupWitnessRequest(witnessInput as never, 'test-model')
+  const system = request.messages[0].content
+  assert.ok(system.includes('Brazilian Portuguese'), 'the language must be named')
+  assert.ok(system.includes('Elena, Mara'), 'the member names must be spelled exactly')
+  assert.ok(system.includes('{"player":'), 'the JSON shape must be stated')
+  assert.equal(request.temperature, 0)
+  assert.ok(request.responseSchema, 'a structured call')
+})
+
+await check('witness: English chats store nothing, so their documents are byte-identical', async () => {
+  // An English turn never gets the field: `groupWitnessEventFields(not_needed)` is {}.
+  assert.deepEqual(groupWitnessEventFields({ status: 'not_needed' }), {})
+  // The processor only starts the copy for a non-English chat.
+  const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  assert.ok(source.includes('language: turnGroupLanguage'), 'the copy is told the turn’s settled language, undefined for English')
+})
+
+await check('witness: never an explicit null; a failure writes witness_status', () => {
+  // §7 and AGENTS §3: an accepted copy writes `witness`, a refused one writes the
+  // `witness_status` marker. Nothing ever writes `witness: null`.
+  const accepted = groupWitnessEventFields({ status: 'accepted', witness: { lang: 'pt', player_input: '', lines: [] }, attempts: 1 })
+  assert.deepEqual(Object.keys(accepted), ['witness'])
+  assert.deepEqual(groupWitnessEventFields({ status: 'rejected', reason: 'length', attempts: 2 }), { witness_status: 'failed' })
+})
+
+await check('pickup: a typed line’s English copy is used only if already settled', async () => {
+  // Not settled: a reader sees nothing and reads native, as today (no wait).
+  const never = async () => new Promise<never>(() => {})
+  const pending = startGroupPickupCopy('Você demorou.', { language: PT_WITNESS, call: never })
+  assert.equal(pending.settled(), undefined)
+  pending.cancel()
+  // Settled: the declined copy is returned.
+  const settled = startGroupPickupCopy('Você demorou.', { language: PT_WITNESS, call: async () => ({ content: JSON.stringify({ player: 'You took your time.' }), finishReason: 'stop' }) })
+  await settled.promise
+  assert.equal(settled.settled(), 'You took your time.')
+  // An English chat makes no copy at all.
+  const none = startGroupPickupCopy('You took your time.', { language: null })
+  assert.equal(none.settled(), undefined)
+})
+
+await check('witness: stripped from every payload the app receives', async () => {
+  const { publicGroupData } = await import('../src/services/group-chat/public')
+  const turn = { data: { player_input: 'Você demorou.', witness: { lang: 'pt', player_input: 'You took your time.', lines: [] }, lines: [] } }
+  assert.ok(!JSON.stringify(publicGroupData(turn as never)).includes('witness'), 'the witness must not reach a payload')
+})
+
+await check('witness: never on the reply path; a settled reader reads it first', async () => {
+  // Located after the completion frame, started beside the selfies and ideas.
+  const source = await readFile(new URL('../worker/processors/group-turn.processor.ts', import.meta.url), 'utf8')
+  const completion = source.indexOf("type: 'generation_complete'")
+  const witnessStart = source.indexOf('const witness = startGroupWitness')
+  assert.ok(witnessStart > completion, 'the copy must start after the completion frame')
+})
+
+
 if (fail > 0) {
   console.log(`\ngroup-reply-language audit: ${pass} passed, ${fail} failed`)
   process.exit(1)
@@ -459,6 +587,7 @@ async function runBites() {
   const ideas = 'worker/lib/group-reply-ideas.ts'
   const detector = 'worker/lib/reply-language-check.ts'
   const processor = 'worker/processors/group-turn.processor.ts'
+  const witnessSrc = 'src/services/group-chat/witness.ts'
 
   const mutations: Mutation[] = [
     { name: 'switch: the group list is ignored', check: 'switch: only a language in both switches is on for a group',
@@ -513,6 +642,25 @@ async function runBites() {
       edits: [[processor, 'noteGroupIdeaLanguage(event, turnGroupLanguage)', 'noteGroupIdeaLanguage(event, undefined)']] },
     { name: 'identity: a group audit pin moves', check: "identity: the group-chat audit's English pins are unchanged",
       edits: [['scripts/group-chat-audit.ts', "'1726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'", "'0726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'"]] },
+    // ── §7 the witness ─────────────────────────────────────────────────────
+    { name: 'witness: a copy with a wrong line count is accepted', check: 'witness acceptance: each condition refuses, and both attempts are made',
+      edits: [[witnessSrc, 'if (englishLines.length !== input.lines.length) return \'lines\'', 'if (false) return \'lines\'']] },
+    { name: 'witness: the finish reason is ignored', check: 'witness acceptance: each condition refuses, and both attempts are made',
+      edits: [[witnessSrc, "if (candidate.finishReason && candidate.finishReason !== 'stop') return 'finish'", '']] },
+    { name: 'witness: a lost member name is accepted', check: 'witness acceptance: each condition refuses, and both attempts are made',
+      edits: [[witnessSrc, 'if (groupContainsName(native, name) && !groupContainsName(english, name)) return \'names\'', '']] },
+    { name: 'witness: the retry is never tried', check: 'witness acceptance: each condition is exercised through the retry, then failure',
+      edits: [[witnessSrc, 'const models = [deps.primaryModel ?? AI_MODELS.witnessCopy, deps.retryModel ?? AI_MODELS.metadata]', 'const models = [deps.primaryModel ?? AI_MODELS.witnessCopy]']] },
+    { name: 'witness: a transport failure throws', check: 'witness: a transport failure reads as finish and never throws',
+      edits: [[witnessSrc, '} catch {\n      lastReason = \'finish\'\n      continue\n    }', '} catch (error) {\n      throw error\n    }']] },
+    { name: 'witness: the language is never named', check: 'witness: the call names the language, the members and the shape',
+      edits: [[witnessSrc, "`- Translate faithfully, line by line, from ${input.language?.name ?? 'the chat\\'s language'} into English.`", "'- Translate faithfully into English.'"]] },
+    { name: 'witness: a failure writes no marker', check: 'witness: never an explicit null; a failure writes witness_status',
+      edits: [[witnessSrc, "  if (outcome.status === 'accepted') return { witness: outcome.witness }\n  return { witness_status: 'failed' }", "  if (outcome.status === 'accepted') return { witness: outcome.witness }\n  return {}"]] },
+    { name: 'pickup: a pending copy reads as settled', check: 'pickup: a typed line’s English copy is used only if already settled',
+      edits: [[witnessSrc, 'settled: () => result,', 'settled: () => result ?? \'\',' ]] },
+    { name: 'witness: the payload keeps it', check: 'witness: stripped from every payload the app receives',
+      edits: [['src/services/group-chat/public.ts', "&& key !== 'witness' && key !== 'witness_status'", '']] },
   ]
 
   try {

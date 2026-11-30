@@ -22,10 +22,11 @@ import { decideReplyLanguage, startReplyLanguageCheck, type ReplyLanguageCheckRe
 import { effectiveGroupReplyLanguage, enabledGroupReplyLanguages, groupReplyLanguageRule } from '../../src/utils/reply-language'
 import { startGroupSelfies } from '../lib/group-selfies'
 import { startGroupReplyIdeas, noteGroupIdeaLanguage } from '../lib/group-reply-ideas'
+import { groupWitnessOf, startGroupWitness, startGroupPickupCopy, type GroupPickupCopy } from '../../src/services/group-chat/witness'
 import { pickStatus } from '../../src/services/group-chat/ideas'
 import { publicGroupData } from '../../src/services/group-chat/public'
 import { stagePostProcess, dispatchPostProcessOutbox } from '../../src/services/post-process-outbox.service'
-import { groupThreadFilter, groupWriterSummaries, groupMessages, groupWriterMemory, GROUP_MEMORY_CADENCE, GROUP_SUMMARY_CADENCE, groupLineRaisesFact, withoutAdultEvents, groupHiddenWords } from '../../src/services/group-chat/memory'
+import { groupThreadFilter, groupWriterSummaries, groupMessages, groupWitnessMessages, groupWriterMemory, GROUP_MEMORY_CADENCE, GROUP_SUMMARY_CADENCE, groupLineRaisesFact, withoutAdultEvents, groupHiddenWords } from '../../src/services/group-chat/memory'
 import { resolveGroupThread } from '../../src/services/group-chat/threads'
 import { loadGroupMembers } from '../../src/services/group-chat/instance'
 import { buildGroupDynamic, buildAddressedStatic, buildGroupStatic, buildDirectStatic, sceneExamples } from '../../src/services/group-chat/prompt'
@@ -103,7 +104,10 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
   const groupContext = groupEvents && groupMessages(groupEvents, config.player, members, undefined, true).slice(-8)
   const plainGroupContext = groupEvents && groupMessages(withoutAdultEvents(groupEvents), config.player, members, undefined, true).slice(-8)
   const topic = config.topics[state.topics_used % config.topics.length]
-  const query = [...messagesFromEvents(recent).slice(-3).map(line => groupLineText(line)),
+  // §7: the earlier lines in the RAG query read the hidden English copy, so the
+  // search lands on English memories; the current player line stays native (the
+  // meaning search is measured cross-language, reply-language §9a).
+  const query = [...groupWitnessMessages(recent, config.player, members, directWith, true).slice(-3).map(line => groupLineText(line)),
     origin === 'player' ? groupLineText(playerLine) : `${config.player} is quiet. Topic: ${topic}`].join('\n')
   const namedMembers = members.filter(member => roll.picked.includes(member.id) || (!directWith && mentionsMember(userMessage, member.name)))
   const namedEntities = await mongoColl.entities().find({ instance_id: iid,
@@ -118,6 +122,13 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
   // knows. Only the group switch enables it; a typed player turn is the only
   // turn it ever reads.
   const groupLanguageStartedAt = Date.now()
+  // §7 last bullet: a small English copy of a typed player line starts at pickup
+  // beside the router. It is used only if it has already settled when a check
+  // needs it (`pickupEnglish()`), so nothing on the reply path waits for it.
+  const pickup: GroupPickupCopy = origin === 'player'
+    ? startGroupPickupCopy(userMessage, { language: effectiveGroupReplyLanguage(instance) })
+    : startGroupPickupCopy('', { language: null })
+  const pickupEnglish = () => pickup.settled()
   const groupLanguageCheck = startReplyLanguageCheck({
     enabledCodes: enabledGroupReplyLanguages().map(entry => entry.code),
     isTyped: origin === 'player',
@@ -199,9 +210,14 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     const turnGroupLanguage = groupLanguage
     // Re-read consent immediately before the first narrator, after retrieval.
     const fresh = await mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION })
+    // §7: the lexicon fallback is English vocabulary, so a settled pickup copy
+    // routes as English (`scoreScene`), while an unsettled one routes native by
+    // the chat's own language, exactly as today. No wait either way.
+    const routeEnglish = pickupEnglish()
     const route = decideIntentRoute({ router, capable: template.is_nsfw_capable,
       enabled: adultAllowed(fresh), mode: instance.mode,
-      text: origin === 'player' ? userMessage : '', recentEvents: recent })
+      text: origin === 'player' ? routeEnglish ?? userMessage : '', recentEvents: recent,
+      ...(routeEnglish !== undefined ? { language: undefined } : turnGroupLanguage ? { language: turnGroupLanguage.code } : {}) })
     const routerYes = route.routerSettled && route.trace.sexual === true
     const intimate = recent.filter(event => event.type === 'intimate').slice(-2)
     const sceneCandidates = pickSceneMembers(members, userMessage, { adult: true, origin, direct: directWith, last: recent.at(-1) })
@@ -223,7 +239,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // the next question: proven live, "who else knows about it?" holds no word of the fact,
     // reached the adult writer straight after a plain answer, and it named the wrong person.
     const factQuestion = plainLine && (recent.at(-1)?.type !== 'intimate' || await groupLineRaisesFact({ instanceId: iid, player: config.player, thread: directWith, line: userMessage,
-      speakers: members.filter(member => roll.picked.includes(member.id)).map(member => member.name) }))
+      speakers: members.filter(member => roll.picked.includes(member.id)).map(member => member.name), ...(pickupEnglish() ? { englishLine: pickupEnglish() } : {}) }))
     const adult = carried && !factQuestion
     const sceneMembers = adult ? sceneCandidates : []
     const primary = adult ? template.model_preferences?.narration_nsfw || AI_MODELS.groupNsfw
@@ -306,7 +322,7 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
           const shownGroup = consented ? groupContext : plainGroupContext
           const hiddenWords = origin === 'player' && !addressedPrompt ? await groupHiddenWords({ instanceId: iid, thread: directWith, line: userMessage,
             people: [config.player, ...members.map(member => member.name)], known: [...memory.memories, ...memory.openThreads],
-            lines: [...shownHistory, ...(shownGroup || [])] }) : []
+            lines: [...shownHistory, ...(shownGroup || [])], ...(pickupEnglish() ? { englishLine: pickupEnglish() } : {}) }) : []
           // Proven live: with the player's line under "Now", earlier replies this turn read as
           // coming before the line they answer. It goes above them, in order.
           const laterInScene = addressedPrompt && sceneMembers.length > 0 && request.history.length > 0
@@ -468,10 +484,20 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // is waited on once the reply's completion has gone out.
     const ideas = startGroupReplyIdeas(event, { members, player: config.player, template, adult: adult && latestConsent })
     deps.onBackground?.(ideas)
+    // §7: the hidden English copy starts in the background after the event is
+    // saved, beside the selfies and ideas, never before the completion above. The
+    // reader jobs also make it themselves, so this is only the fast path.
+    const witness = startGroupWitness(event, {
+      language: turnGroupLanguage, memberNames: members.map(member => member.name), player: config.player,
+      premise: [config.static_prompt, ...(config.topics || [])].filter(Boolean).join('\n'),
+      ...(recent.length ? { previous: { player: groupWitnessOf(recent.at(-1)).player_input, lines: groupWitnessOf(recent.at(-1)).lines.map(line => line.text) } } : {}),
+    })
+    deps.onBackground?.(witness)
     return { eventId: idString(event._id), sequence }
   } finally {
     router.cancel()
     groupLanguageCheck.cancel()
+    pickup.cancel()
     const traces = snapshotLLMTrace()
     if (origin === 'unprompted') for (const trace of traces) trace.call.group_origin = 'unprompted'
     flushLLMTracesLater(traces, sequence)
