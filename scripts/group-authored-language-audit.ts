@@ -17,6 +17,11 @@
  *   - two structured calls per template and language (the opening, everything
  *     else), each a batch of texts; a wrong-length answer caches nothing; a
  *     second create of the same template makes no call;
+ *   - a batch larger than `GROUP_AUTHORED_LANGUAGE_CHUNK` goes out as
+ *     `ceil(n/chunk)` calls that ALL start before any answer arrives, and a
+ *     batch that fits in one chunk is exactly one call;
+ *   - one chunk timing out leaves only its own texts English, cached nowhere;
+ *     the other chunks are still shown and cached, and it logs once;
  *   - the description and member roles/statuses read cache-first (a miss is
  *     English and never waits);
  *   - a failure leaves English;
@@ -675,6 +680,88 @@ await check('B several texts are ONE call and one row per accepted item', async 
   assert.equal(coll('world_derivations').rows.length, 3, 'one row per accepted item')
 })
 
+// ── B2. the chunking (41 texts could not be written in one 8 s call) ────────
+/** 41 authored texts, one per card item, and their pt renderings. */
+const MANY_TEXTS = Array.from({ length: 41 }, (_, index) => `Text ${index + 1}.`)
+const ptOf = (text: string) => (text.startsWith('Text ') ? `Texto ${text.slice(5)}` : (PT_TRANSLATIONS[text] ?? text))
+/** Answers one request with one item per text, in order, pt. */
+const answerChunk = (texts: readonly string[]) => ({
+  content: JSON.stringify({ items: texts.map((text) => ({ written_in: 'en', text: ptOf(text) })) }),
+})
+
+await check('B the chunk size is 8 texts', () => {
+  assert.equal(svc.GROUP_AUTHORED_LANGUAGE_CHUNK, 8, 'the exported chunk size')
+})
+
+await check('B 41 texts go out as ceil(41/8) = 6 calls, ALL before any answer arrives', async () => {
+  resetWorld()
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  const expected = 6
+  const gate = deferred<void>()
+  const arrivals: number[] = []
+  let answeredAt = 0
+  // Every answer waits for the gate: it opens only once all calls have arrived,
+  // so a sequential implementation deadlocks and answers after the watchdog.
+  setScript('group_authored_language', async () => {
+    const texts = textsFromRequest(calls.at(-1)?.messages ?? [])
+    arrivals.push(texts.length)
+    if (arrivals.length >= expected) gate.resolve()
+    await Promise.race([gate.promise, Bun.sleep(1500)])
+    if (!answeredAt) answeredAt = arrivals.length
+    return answerChunk(texts)
+  })
+  const shown = await svc.translateAuthoredTexts({ entry: pt, texts: MANY_TEXTS })
+  const batchCalls = callsOf('group_authored_language')
+  assert.equal(batchCalls.length, expected, `41 texts are ${expected} calls`)
+  assert.equal(answeredAt, expected, 'every call had arrived before the first answer was returned')
+  batchCalls.forEach((call) => {
+    const size = textsFromRequest(call.messages).length
+    assert.ok(size <= svc.GROUP_AUTHORED_LANGUAGE_CHUNK && size > 0, `a chunk of at most ${svc.GROUP_AUTHORED_LANGUAGE_CHUNK}, got ${size}`)
+  })
+  const sent = batchCalls.flatMap((call) => textsFromRequest(call.messages))
+  assert.deepEqual(sent, MANY_TEXTS, 'each text is sent once, order kept')
+  MANY_TEXTS.forEach((text) => assert.equal(shown.get(text), ptOf(text), `${text} is shown translated`))
+  assert.equal(coll('world_derivations').rows.length, MANY_TEXTS.length, 'every accepted item is cached')
+})
+
+await check('B one chunk timing out keeps the others and leaves only its own texts authored, logged once', async () => {
+  resetWorld()
+  const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+  const chunk = svc.GROUP_AUTHORED_LANGUAGE_CHUNK
+  const lost = MANY_TEXTS.slice(chunk * 2, chunk * 3)
+  setScript('group_authored_language', () => {
+    const texts = textsFromRequest(calls.at(-1)?.messages ?? [])
+    if (texts.some((text) => lost.includes(text))) return new Promise<never>(() => undefined)
+    return answerChunk(texts)
+  })
+  const shown = await svc.translateAuthoredTexts({ entry: pt, texts: MANY_TEXTS }, { budgetMs: 150 })
+  const kept = MANY_TEXTS.filter((text) => !lost.includes(text))
+  kept.forEach((text) => assert.equal(shown.get(text), ptOf(text), `${text} is still shown translated`))
+  lost.forEach((text) => assert.equal(shown.get(text), text, `${text} stays authored, never a half answer`))
+  const stored = coll('world_derivations').rows.map((row) => row.value.text)
+  assert.equal(stored.length, kept.length, 'the other chunks are cached')
+  lost.forEach((text) => assert.equal(stored.includes(ptOf(text)), false, `${text} is never pinned`))
+  const failures = logged.filter((entry) => entry.msg === 'group_authored_language.failed')
+  assert.equal(failures.length, 1, `one chunk logs once, got ${JSON.stringify(failures)}`)
+  assert.equal(failures[0].data.reason, 'timeout')
+  assert.equal(failures[0].data.count, lost.length, 'the log carries its own count')
+})
+
+await check('B a batch of at most 8 texts is exactly one call', async () => {
+  for (const count of [1, 3, 8]) {
+    resetWorld()
+    const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
+    const texts = MANY_TEXTS.slice(0, count)
+    setScript('group_authored_language', () => {
+      const sent = textsFromRequest(calls.at(-1)?.messages ?? [])
+      return answerChunk(sent)
+    })
+    const shown = await svc.translateAuthoredTexts({ entry: pt, texts })
+    assert.equal(callsOf('group_authored_language').length, 1, `${count} texts is one call`)
+    texts.forEach((text) => assert.equal(shown.get(text), ptOf(text)))
+  }
+})
+
 await check('B a blank answer is refused and the authored text is kept', async () => {
   resetWorld()
   const pt = effectiveGroupReplyLanguage({ reply_language: 'pt' }, ['pt'], ['pt'])
@@ -1210,6 +1297,21 @@ async function runBites() {
       edits: [[svcFile, '  await translateAuthoredTexts({ entry, texts: [...texts], people }, params.deps ?? {})', '  await Promise.all([...texts].map((text) => translateAuthored({ entry, text, people }, params.deps ?? {})))']] },
     { name: '17 a cached text is asked again', check: 'C a fresh create makes exactly two calls; the same template again makes none',
       edits: [[svcFile, '      if (hit !== undefined) shown.set(text, hit)', '      if (false && hit !== undefined) shown.set(text, hit)']] },
+    // The chunking (§8): each mutation sends the batch another way than in
+    // parallel chunks, which is exactly what timed out on the live card.
+    { name: '30 the chunks are sent one after another', check: 'B 41 texts go out as ceil(41/8) = 6 calls, ALL before any answer arrives',
+      edits: [
+        [svcFile, '    await Promise.all(chunkTexts(missing, GROUP_AUTHORED_LANGUAGE_CHUNK).map(async (chunk) => {', '    for (const chunk of chunkTexts(missing, GROUP_AUTHORED_LANGUAGE_CHUNK)) {'],
+        [svcFile, '        await storeAuthored(entry, text, translation)\n      }))\n    }))', '        await storeAuthored(entry, text, translation)\n      }))\n    }'],
+      ] },
+    { name: '31 a failed chunk drops the whole batch', check: 'B one chunk timing out keeps the others and leaves only its own texts authored, logged once',
+      edits: [[svcFile, '      const accepted = await renderAuthored(chunk, entry, people, deps)', '      const accepted = await renderAuthored(missing, entry, people, deps)']] },
+    { name: '32 the whole batch is one call, the chunk size ignored', check: 'B 41 texts go out as ceil(41/8) = 6 calls, ALL before any answer arrives',
+      edits: [[svcFile, '    await Promise.all(chunkTexts(missing, GROUP_AUTHORED_LANGUAGE_CHUNK).map(async (chunk) => {', '    await Promise.all(chunkTexts(missing, missing.length).map(async (chunk) => {']] },
+    { name: '33 the chunk size is not 8', check: 'B the chunk size is 8 texts',
+      edits: [[svcFile, 'export const GROUP_AUTHORED_LANGUAGE_CHUNK = 8', 'export const GROUP_AUTHORED_LANGUAGE_CHUNK = 16']] },
+    { name: '34 a timed-out chunk logs more than once', check: 'B one chunk timing out keeps the others and leaves only its own texts authored, logged once',
+      edits: [[svcFile, "      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length - accepted.size })", "      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length - accepted.size })\n      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length - accepted.size })"]] },
     // The settings rewrite (§8): each mutation breaks one guard or one write the
     // new behaviour rests on.
     { name: '18 a language change never rewrites the opening', check: 'D settings en→pt: the seed event and group_context are rewritten in pt, witness is the authored English',

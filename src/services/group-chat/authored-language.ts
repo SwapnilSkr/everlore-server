@@ -15,10 +15,17 @@
  * change, never by a payload. A payload collects every text it needs first and
  * reads them with ONE query, so a chat with a dozen members is still one read.
  *
- * One call translates a whole batch: the opening lines, or everything else. Each
- * batch sends its texts as an array and takes back an array of the same length
- * and order, one accepted entry per text (a wrong length fails the whole call).
- * Both calls are structured and independent of each other.
+ * One call translates a batch: the opening lines, or everything else. Each batch
+ * sends its texts as an array and takes back an array of the same length and
+ * order, one accepted entry per text (a wrong length fails the whole call).
+ *
+ * A batch larger than `GROUP_AUTHORED_LANGUAGE_CHUNK` texts is split into chunks
+ * that are sent in PARALLEL, each with its own call and retry, because 41 short
+ * structured items cannot be written inside one 8 s budget (measured 2026-11-30:
+ * the group card's fill timed out twice and stayed English for good). A batch
+ * that fits in one chunk still makes exactly one call. A chunk that fails or
+ * times out leaves only its own texts authored and is logged once; the other
+ * chunks' translations are shown and cached regardless.
  *
  * English is untouched: a caller only asks for an entry on a non-English chat
  * with the group switch on, so an English read returns the authored document
@@ -49,6 +56,12 @@ export const GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION = 2
 
 /** The whole translation, retry included, must fit in this budget. */
 export const GROUP_AUTHORED_LANGUAGE_TIMEOUT_MS = 8_000
+/**
+ * Most texts one call is asked to render. The chunks go out in parallel, so 41
+ * texts are `ceil(41/8)` calls that all start at once and each keep the full
+ * budget; one call for 41 could not finish in 8 s.
+ */
+export const GROUP_AUTHORED_LANGUAGE_CHUNK = 8
 const GROUP_AUTHORED_LANGUAGE_MAX_TOKENS = 2_000
 const TOKEN_GROWTH = 1.8
 const TOKEN_HEADROOM = 200
@@ -329,10 +342,12 @@ export async function localizedAuthoredText(params: {
  * call this with their whole list of texts.
  *
  * Texts already cached are left out of the request; if nothing is left, no call
- * is made. One structured call on the witness model, one retry on the metadata
- * model, both inside one 8 s budget; each accepted item is stored under today's
- * key. A refused or failed item is not cached and stays English, so the next
- * save retries instead of pinning a bad answer. Never throws.
+ * is made. What is left goes out in chunks of at most
+ * `GROUP_AUTHORED_LANGUAGE_CHUNK` texts, ALL AT ONCE: one structured call and
+ * one retry per chunk, each inside its own 8 s budget. Each chunk's accepted
+ * items are stored as soon as that chunk answers, so a chunk that fails or times
+ * out leaves only its own texts authored and logs once with its count; the other
+ * chunks' renderings are still shown and cached. Never throws.
  *
  * Returns every input text (and each distinct one once) mapped to what should
  * be shown: the cached rendering, an accepted translation, or the authored text.
@@ -368,17 +383,26 @@ export async function translateAuthoredTexts(
     })
     if (!missing.length) return shown
 
-    const accepted = await renderAuthored(missing, entry, people, deps)
-    await Promise.all(missing.map(async (text) => {
-      const translation = accepted.get(text)
-      if (!translation) return
-      shown.set(text, translation.text)
-      await storeAuthored(entry, text, translation)
+    await Promise.all(chunkTexts(missing, GROUP_AUTHORED_LANGUAGE_CHUNK).map(async (chunk) => {
+      const accepted = await renderAuthored(chunk, entry, people, deps)
+      await Promise.all([...accepted].map(async ([text, translation]) => {
+        shown.set(text, translation.text)
+        await storeAuthored(entry, text, translation)
+      }))
     }))
   } catch (err) {
     log.warn('group_authored_language.failed', { code: entry.code, error: (err as Error).message })
   }
   return shown
+}
+
+/** Split the uncached texts into chunks of at most `size`, order kept. */
+function chunkTexts(texts: readonly string[], size: number): string[][] {
+  const chunks: string[][] = []
+  for (let index = 0; index < texts.length; index += size) {
+    chunks.push(texts.slice(index, index + size))
+  }
+  return chunks
 }
 
 /** One text, through the same batch path (a batch of one). */
@@ -405,7 +429,7 @@ async function storeAuthored(entry: ReplyLanguageEntry, text: string, translatio
   }
 }
 
-/** The batch, retry included, inside one budget. Returns only accepted items. */
+/** One chunk, retry included, inside one budget. Returns only accepted items. */
 async function renderAuthored(
   texts: readonly string[],
   entry: ReplyLanguageEntry,
@@ -422,12 +446,16 @@ async function renderAuthored(
   const accepted = new Map<string, AuthoredTranslation>()
 
   try {
-    const finished = await Promise.race([
+    // The attempt keeps running after the budget wins, but it is aborted and
+    // never logs: this chunk logs exactly once either way.
+    const outcome = await Promise.race([
       renderOnce(texts, entry, people, deps, deadline, controller.signal, accepted),
       budget,
     ])
-    if (finished === null) {
-      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length })
+    if (outcome === null) {
+      log.warn('group_authored_language.failed', { code: entry.code, reason: 'timeout', count: texts.length - accepted.size })
+    } else if (outcome.pending.length) {
+      log.warn('group_authored_language.failed', { code: entry.code, reason: outcome.reason, count: outcome.pending.length })
     }
     return accepted
   } finally {
@@ -436,6 +464,7 @@ async function renderAuthored(
   }
 }
 
+/** One chunk's attempts (the model then its retry). Logs nothing; reports what it could not accept. */
 async function renderOnce(
   texts: readonly string[],
   entry: ReplyLanguageEntry,
@@ -444,7 +473,7 @@ async function renderOnce(
   deadline: number,
   signal: AbortSignal,
   accepted: Map<string, AuthoredTranslation>,
-): Promise<boolean> {
+): Promise<{ pending: string[]; reason: string }> {
   const now = deps.now ?? Date.now
   const { AI_MODELS } = await import('../../ai')
   const { countTokens } = await import('../../utils/token-counter')
@@ -454,9 +483,12 @@ async function renderOnce(
   let reason = 'finish'
 
   for (const model of models) {
-    if (!pending.length) return true
+    if (!pending.length) return { pending, reason }
     const remaining = deadline - now()
-    if (remaining <= 0 || signal.aborted) break
+    if (remaining <= 0 || signal.aborted) {
+      reason = 'timeout'
+      break
+    }
     const request = buildRequest(entry, pending, model, people, remaining, signal, count)
     try {
       const call = deps.call ?? ((req: GroupAuthoredRequest) => callAuthored(req))
@@ -481,10 +513,7 @@ async function renderOnce(
     }
   }
 
-  if (pending.length) {
-    log.warn('group_authored_language.failed', { code: entry.code, reason, count: pending.length })
-  }
-  return true
+  return { pending, reason }
 }
 
 // ── background work (never holds a request) ──────────────────────────────
