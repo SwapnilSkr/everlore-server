@@ -204,7 +204,7 @@ await check('ensureGroupWitness: makes the copy a reader needs, once, and stores
   const call = async (request: { messages: Array<{ content: string }> }) => {
     calls++
     assert.ok(request.messages.every(message => !message.content.includes('Desculpa')), 'the request carries the native line only as DATA to translate')
-    return { content: json({ player: 'You are late.', lines: ['Sorry, I zoned out.', 'Mara: *laughs* My bad.'] }), finishReason: 'stop' }
+    return { content: json({ player: 'You are late.', lines: ['Sorry, I zoned out.', 'Mara: *laughs* Sorry about that.'] }), finishReason: 'stop' }
   }
   // A turn that already has a copy makes no call.
   const stored = await ensureGroupWitness(event as never, { language }, { call })

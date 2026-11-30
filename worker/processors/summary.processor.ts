@@ -119,7 +119,7 @@ async function summaryWork(job: Job) {
   // background job has not stored it yet.
   if (groupInstance) {
     const language = effectiveGroupReplyLanguage(groupInstance)
-    if (language) for (const event of events) await ensureGroupWitness(event, { language, memberNames: members.map(member => member.name),
+    if (language) for (const event of events) await ensureGroupWitness(event, { language, members,
       player: groupInstance.group_context!.player, premise: groupInstance.group_context?.static_prompt })
   }
   const conversationText = groupInstance ? events.filter(event => event.data.dm_with === groupBatch?.thread).map(event => `[Turn ${event.sequence}]\n${groupWitnessMessages([event], groupInstance.group_context!.player, members, groupBatch?.thread).map(line => `${line.name}: ${line.text}`).join('\n')}`).join('\n\n') : storySummarySource(events)

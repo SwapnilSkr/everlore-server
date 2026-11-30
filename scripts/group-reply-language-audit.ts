@@ -580,8 +580,11 @@ const PT_WITNESS = { code: 'pt', name: 'Brazilian Portuguese' }
 const witnessInput = {
   language: PT_WITNESS,
   playerInput: 'Você demorou.',
-  lines: [{ character_id: 'm1', text: 'Desculpa, me distraí.' }, { character_id: 'm2', text: 'Mara: *riu* Foi mal.' }],
-  memberNames: ['Elena', 'Mara'],
+  lines: [
+    { character_id: 'm1', speaker: 'Elena', text: 'Desculpa, me distraí.' },
+    { character_id: 'm2', speaker: 'Mara', text: 'Mara: *riu* Foi mal.' },
+  ],
+  memberNames: ['Elena', 'Mara', 'Tom', 'Anya', 'Marco'],
   player: 'Jogador',
 }
 const goodCopy = () => ({ content: JSON.stringify({ player: 'You took your time.', lines: ['Sorry, I got distracted.', 'Mara: *laughs* My bad.'] }), finishReason: 'stop' })
@@ -644,6 +647,78 @@ await check('witness: a transport failure reads as finish and never throws', asy
   const outcome = await runGroupWitness(witnessInput as never, { call: async () => { throw new Error('host down') } })
   assert.equal(outcome.status, 'rejected')
   assert.equal((outcome as { reason: string }).reason, 'finish')
+})
+
+await check('witness: the request names each line’s speaker, and asks for text only', () => {
+  const withPrevious = {
+    ...witnessInput,
+    previous: { player: 'You were late.', lines: [
+      { speaker: 'Elena', text: 'Sorry, I zoned out.' }, { speaker: 'Mara', text: 'My bad.' },
+    ] },
+  }
+  const request = buildGroupWitnessRequest(withPrevious as never, 'test-model')
+  const system = request.messages[0].content
+  const data = request.messages[1].content
+  assert.ok(data.includes('1. Elena: Desculpa, me distraí.'), 'each line is given with its speaker')
+  assert.ok(data.includes('2. Mara: Mara: *riu* Foi mal.'), 'the native prefix stays where the native line has one')
+  assert.ok(data.includes('PREVIOUS TURN') && data.includes('Elena: Sorry, I zoned out.') && data.includes('Mara: My bad.'),
+    'the previous turn’s lines carry their speakers too')
+  assert.ok(system.includes('no speaker\'s name and no colon prefix'), 'the answer is told to omit the speaker')
+  assert.ok(!system.includes('Each member line starts with "Name: "'), 'the old guess-a-speaker rule is gone')
+  assert.ok(system.includes('only says who is talking'), 'a given name is stated to be an input marker, not output')
+})
+
+await check('witness: a line’s own speaker prefix is stripped, not refused; the stored copy has no prefix', async () => {
+  // Elena’s native line does not open with her name. The model adds `Elena: `.
+  const outcome = await runGroupWitness(witnessInput as never, { call: async () => ({
+    content: JSON.stringify({ player: 'You took your time.', lines: ['Elena: Sorry, I got distracted.', 'Mara: *laughs* My bad.'] }),
+    finishReason: 'stop',
+  }) })
+  assert.equal(outcome.status, 'accepted')
+  assert.deepEqual(groupWitnessEventFields(outcome), {
+    witness: {
+      lang: 'pt', player_input: 'You took your time.',
+      lines: [{ character_id: 'm1', text: 'Sorry, I got distracted.' }, { character_id: 'm2', text: 'Mara: *laughs* My bad.' }],
+    },
+  })
+})
+
+await check('witness: a line copied as another member is refused `speaker`', () => {
+  // Tom speaks; the copy opens with Marco, who is addressed, not speaking.
+  const input = {
+    ...witnessInput,
+    playerInput: '',
+    lines: [{ character_id: 'm1', speaker: 'Tom', text: 'Tô dentro, pode deixar.' }, { character_id: 'm2', speaker: 'Mara', text: 'Mara: Foi mal.' }],
+  }
+  assert.equal(groupWitnessProblem(input as never,
+    { player: '', lines: ['Marco: I\'m in, leave it to me.', 'Mara: My bad.'] }), 'speaker')
+})
+
+await check('witness: a member line left untranslated is refused `unchanged`, per line', () => {
+  // The paid run’s defect: the player’s line is translated, a member’s is not.
+  const input = { ...witnessInput, playerInput: '¿Qué tal?', lines: [{ character_id: 'm1', speaker: 'Jess', text: 'tranqui, soy una tumba, de verdad' }] }
+  assert.equal(groupWitnessProblem(input as never,
+    { player: 'How are you?', lines: ['tranqui, soy una tumba, de verdad'] }), 'unchanged')
+})
+
+await check('witness: the player line left untranslated is refused `unchanged`, per line', () => {
+  // `3d` reads member lines only; a 4+ word player line unchanged is `3c`’s.
+  const input = { ...witnessInput, playerInput: 'não fui eu, de verdade', lines: [{ character_id: 'm1', speaker: 'Jess', text: 'tranquilo, eu também' }] }
+  assert.equal(groupWitnessProblem(input as never,
+    { player: 'não fui eu, de verdade', lines: ['I’m fine too.'] }), 'unchanged')
+})
+
+await check('witness: `<native>: <english>` (the native echoed) is refused `unchanged`', () => {
+  const input = { ...witnessInput, playerInput: '¿Qué tal?', lines: [{ character_id: 'm1', speaker: 'Jess', text: 'no fui yo, de verdad' }] }
+  assert.equal(groupWitnessProblem(input as never,
+    { player: 'How are you?', lines: ['no fui yo, de verdad: it wasn\'t me'] }), 'unchanged')
+})
+
+await check('witness: a short line that translates to itself is still accepted', () => {
+  for (const text of ['ok', 'kkkk']) {
+    const input = { ...witnessInput, playerInput: '', lines: [{ character_id: 'm1', speaker: 'Jess', text }] }
+    assert.equal(groupWitnessProblem(input as never, { player: '', lines: [text] }), null)
+  }
 })
 
 await check('witness: the call names the language, the members and the shape', () => {
@@ -792,7 +867,24 @@ async function runBites() {
       edits: [['scripts/group-chat-audit.ts', "'1726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'", "'0726fd8d67c890965018052c73c858271a668c2706af65c1a8b34d5cfff0839c'"]] },
     // ── §7 the witness ─────────────────────────────────────────────────────
     { name: 'witness: a copy with a wrong line count is accepted', check: 'witness acceptance: each condition refuses, and both attempts are made',
-      edits: [[witnessSrc, 'if (englishLines.length !== input.lines.length) return \'lines\'', 'if (false) return \'lines\'']] },
+      edits: [[witnessSrc, 'if (rawLines.length !== input.lines.length) return \'lines\'', 'if (false) return \'lines\'']] },
+    { name: 'witness: the speaker is left out of the request', check: 'witness: the request names each line’s speaker, and asks for text only',
+      edits: [[witnessSrc, '`${index + 1}. ${line.speaker ? `${line.speaker}: ` : \'\'}${line.text}`', '`${index + 1}. ${line.text}`']] },
+    // Both per-line checks go together: an untranslated member line is also
+    // caught by the native-echo rule below (equality implies containment), so
+    // only removing the player's line changes the outcome. The player's check
+    // is the one this bite must fail.
+    { name: 'witness: the per-line unchanged check is removed', check: 'witness: the player line left untranslated is refused `unchanged`, per line',
+      edits: [
+        [witnessSrc, 'if (unchanged(String(input.playerInput ?? \'\'), String(candidate.player ?? \'\'))) return \'unchanged\'', 'if (false) return \'unchanged\''],
+        [witnessSrc, 'if (unchanged(input.lines[index].text, englishLines[index])) return \'unchanged\'', 'if (false) return \'unchanged\''],
+      ] },
+    { name: 'witness: the own-speaker prefix strip is removed', check: 'witness: a line’s own speaker prefix is stripped, not refused; the stored copy has no prefix',
+      edits: [[witnessSrc, 'if (!opensWithSpeaker(english, speaker)) return english', 'if (true) return english']] },
+    { name: 'witness: another speaker’s prefix is accepted', check: 'witness: a line copied as another member is refused `speaker`',
+      edits: [[witnessSrc, 'if (opensWithSpeaker(english, name) && !opensWithSpeaker(native, name)) return \'speaker\'', '']] },
+    { name: 'witness: the strip is applied to a wrong speaker', check: 'witness: a line’s own speaker prefix is stripped, not refused; the stored copy has no prefix',
+      edits: [[witnessSrc, "const speaker = String(line.speaker ?? '').trim()", "const speaker = 'Mara'"]] },
     { name: 'witness: the finish reason is ignored', check: 'witness acceptance: each condition refuses, and both attempts are made',
       edits: [[witnessSrc, "if (candidate.finishReason && candidate.finishReason !== 'stop') return 'finish'", '']] },
     { name: 'witness: a lost member name is accepted', check: 'witness acceptance: each condition refuses, and both attempts are made',
@@ -839,8 +931,9 @@ async function runBites() {
       try {
         for (const [file, from, to] of mutation.edits) {
           const path = join(root, file)
-          const text = originals.get(path) ?? (await readFile(path, 'utf8'))
-          originals.set(path, text)
+          // Two edits to one file stack: each reads what the previous one wrote.
+          const text = await readFile(path, 'utf8')
+          if (!originals.has(path)) originals.set(path, text)
           assert.ok(text.includes(from), `${mutation.name}: mutation anchor missing: ${from}`)
           await writeFile(path, text.replaceAll(from, to))
         }

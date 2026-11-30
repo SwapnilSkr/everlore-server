@@ -28,8 +28,15 @@ export interface TurnWitness {
 /** One member line's English text, by index with `data.lines`. */
 export interface GroupWitnessLine {
   character_id: string
+  /** Who said it. Carried on the way IN, so the copy never guesses a speaker
+   *  (group-reply-language §7); a stored copy omits it, the id is enough. */
+  speaker?: string
   text: string
 }
+
+/** A native line the copy is made from: its speaker is resolved, so never empty
+ *  by omission (a line whose member is gone still passes, with an empty name). */
+export type GroupWitnessInputLine = GroupWitnessLine & { speaker: string }
 
 /**
  * The hidden English copy of a non-English group turn (contract:

@@ -500,10 +500,14 @@ export async function groupTurnProcessor(job: Job<GroupTurnJob>, deps: { rng?: (
     // §7: the hidden English copy starts in the background after the event is
     // saved, beside the selfies and ideas, never before the completion above. The
     // reader jobs also make it themselves, so this is only the fast path.
+    const previousView = recent.length ? groupWitnessOf(recent.at(-1)) : undefined
     const witness = startGroupWitness(event, {
-      language: turnGroupLanguage, memberNames: members.map(member => member.name), player: config.player,
+      language: turnGroupLanguage, members, player: config.player,
       premise: [config.static_prompt, ...(config.topics || [])].filter(Boolean).join('\n'),
-      ...(recent.length ? { previous: { player: groupWitnessOf(recent.at(-1)).player_input, lines: groupWitnessOf(recent.at(-1)).lines.map(line => line.text) } } : {}),
+      ...(previousView ? { previous: {
+        player: previousView.player_input,
+        lines: previousView.lines.map(line => ({ speaker: members.find(member => member.id === line.character_id)?.name ?? '', text: line.text })),
+      } } : {}),
     })
     deps.onBackground?.(witness)
     return { eventId: idString(event._id), sequence }

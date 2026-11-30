@@ -485,7 +485,7 @@ export async function witnessBatchLanguage(batch: {
   if (!language) return false
   const player = batch.instance.group_context?.player ?? ''
   for (const event of batch.events) {
-    await ensureGroupWitness(event, { language, memberNames: members.map(member => member.name), player,
+    await ensureGroupWitness(event, { language, members, player,
       premise: [batch.instance.group_context?.static_prompt, batch.instance.group_context?.topics?.join('\n')].filter(Boolean).join('\n') })
   }
   return true
