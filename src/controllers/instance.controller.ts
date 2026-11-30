@@ -4,7 +4,7 @@ import { listGroupActions } from '../services/group-chat/actions'
 import { getGroupBonds, setGroupBonds } from '../services/group-chat/bonds'
 import { listGroupThreads } from '../services/group-chat/threads'
 import { publicGroupData, publicGroupTemplate } from '../services/group-chat/public'
-import { groupFrameLanguage, localizeGroupPayload } from '../services/group-chat/authored-language'
+import { groupFrameLanguageFields, localizeGroupPayload } from '../services/group-chat/authored-language'
 import { effectiveGroupReplyLanguage } from '../utils/reply-language'
 import type { AuthUser } from '../middleware/auth'
 import { instanceService } from '../services/instance.service'
@@ -90,7 +90,10 @@ export const instanceController = {
       // language is off make no call and change nothing.
       const entry = effectiveGroupReplyLanguage(result.instance)
       const { template } = await localizeGroupPayload({ template: publicTemplate(result.template), entry })
-      return publicGroupData({ ...result, template, ...(entry ? groupFrameLanguage(result.instance) : {}) })
+      // §9: every group create carries the pair the app reads to draw its "Chat
+      // language" row, an English group included. `groupFrameLanguageFields` is
+      // null while the group switch is off, so today's frame does not grow.
+      return publicGroupData({ ...result, template, ...(groupFrameLanguageFields(result.instance) ?? {}) })
     }
     return canReadTemplateAuthoring(result.template, user)
       ? result

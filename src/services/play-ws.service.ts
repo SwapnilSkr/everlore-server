@@ -504,7 +504,8 @@ export const playWsService = {
           // payload, a miss is English and never waits. An English chat and a chat
           // whose group language is off make no call and change nothing — the
           // frame stays byte-for-byte as it was.
-          const groupEntry = state.template?.kind === 'group' ? effectiveGroupReplyLanguage(state.instance) : undefined
+          const isGroup = state.template?.kind === 'group'
+          const groupEntry = isGroup ? effectiveGroupReplyLanguage(state.instance) : undefined
           if (state.template && groupEntry) {
             const localized = await localizeGroupPayload({
               template: responseState.template as never,
@@ -515,8 +516,15 @@ export const playWsService = {
               ...responseState,
               template: localized.template as never,
               ...(localized.characters !== undefined ? { characters: localized.characters as never } : {}),
-              ...(groupFrameLanguageFields(state.instance) ?? {}),
             }
+          }
+          // §9: the app draws the "Chat language" row only when a load carries
+          // `reply_languages`, so every group frame carries the pair whenever the
+          // group switch is on — an English group included, which has no
+          // `groupEntry` to translate. Switch off: `groupFrameLanguageFields` is
+          // null and the frame stays byte-for-byte as it was.
+          if (isGroup) {
+            responseState = { ...responseState, ...(groupFrameLanguageFields(state.instance) ?? {}) }
           }
           // The same Story language fields `GET /instances/:id` sends, from the
           // same helper. A group's frame carries its own (group switch) pair.

@@ -262,6 +262,9 @@ const resetStore = () => { colls.clear() }
 /** The group switch, flipped per check: `env` is a module snapshot, so the audit
  *  owns a live object the mocked module reads instead. */
 const auditEnv = { REPLY_LANGUAGES: ['pt', 'es'] as string[], GROUP_REPLY_LANGUAGES: ['pt', 'es'] as string[] }
+
+/** The save the socket's `load_instance` path is handed in the §9 frame checks. */
+let loadState: unknown = null
 mock.module('../src/config/env', () => ({
   env: {
     get REPLY_LANGUAGES() { return auditEnv.REPLY_LANGUAGES },
@@ -354,7 +357,12 @@ mock.module('../src/config/redis', () => ({
 }))
 
 // The group opening seeds bonds; the bond lease writes documents the audit keeps.
-mock.module('../src/services/group-chat/bonds', () => ({ seedGroupBonds: async () => undefined }))
+mock.module('../src/services/group-chat/bonds', () => ({
+  seedGroupBonds: async () => undefined,
+  getGroupBonds: async () => ({}),
+  setGroupBonds: async () => ({}),
+  rewindGroupBonds: async () => undefined,
+}))
 mock.module('../src/services/character-codex.service', () => ({
   characterCodexService: {
     seedProtagonist: async () => undefined,
@@ -366,7 +374,24 @@ mock.module('../src/services/character-codex.service', () => ({
 mock.module('../src/services/kinship-graph.service', () => ({ kinshipGraphService: { seedPremiseKinship: async () => undefined } }))
 mock.module('../src/services/persona.service', () => ({ personaService: { snapshotFromPersona: (p: Row) => p } }))
 mock.module('../src/services/guest-policy', () => ({ requireIdentity: async () => undefined }))
-mock.module('../src/services/template-cast.service', () => ({ materializeTemplateCast: async () => 0 }))
+// The real create route materializes the authored cast; the audit reduces it to
+// the one card per member the group seed reads back (name, role, relationship).
+mock.module('../src/services/template-cast.service', () => ({
+  materializeTemplateCast: async (input: { template?: Row; instanceId?: string; playerId?: string }) => {
+    const members = input.template?.seed_cast ?? []
+    for (const member of members) {
+      coll('characters').rows.push({
+        _id: new ObjectId(),
+        instance_id: new ObjectId(String(input.instanceId)),
+        player_id: new ObjectId(String(input.playerId)),
+        canonical_name: member.name,
+        role: member.role,
+        relationship: { trust: 50, affection: 50, fear: 0, rivalry: 0 },
+      })
+    }
+    return members.length
+  },
+}))
 mock.module('../src/services/opening-place.service', () => ({ extractOpeningPlace: async () => null, OPENING_PLACE_PROMPT_VERSION: 1 }))
 mock.module('../src/services/deletion.service', () => ({ deletionService: {} }))
 mock.module('../src/services/media/detection', () => ({ detectSpokenLines: () => [] }))
@@ -379,9 +404,30 @@ mock.module('../src/queues', () => ({ removeQueuedJobsForInstance: async () => u
 mock.module('../src/services/time.service', () => ({ timeService: { initialAnchor: async () => ({ real_time: new Date(), sequence: 0, timeline_id: 'main' }) }, CALENDAR_DERIVE_PROMPT_VERSION: 1 }))
 mock.module('../src/services/world-warm.service', () => ({}))
 
+// The §9 frame checks drive the real socket handler and the real create route.
+// The modules those files load but never touch on these paths are stubbed so the
+// audit stays offline and the real generation/queue/push stacks never load.
+mock.module('../src/services/generation.service', () => ({ generationService: { loadInstance: async () => loadState } }))
+mock.module('../src/services/billing.service', () => ({ billingService: {} }))
+mock.module('../src/services/auth.service', () => ({ authService: { getLiveAccess: async () => ({ tier: 'free', account_status: 'active' }) } }))
+mock.module('../src/services/notifications.service', () => ({
+  markWatching: async () => undefined,
+  clearWatching: async () => undefined,
+  markPlayerOnline: async () => undefined,
+  clearPlayerOnline: async () => undefined,
+  markSaveStoryRepliesRead: async () => undefined,
+  markThreadRead: async () => undefined,
+  recordDirectMessage: async () => undefined,
+}))
+mock.module('../src/services/last-active.service', () => ({ recordLastActive: () => undefined }))
+mock.module('../src/middleware/auth', () => ({ verifyWsToken: async () => null }))
+mock.module('../src/middleware/rate-limit', () => ({ rateLimit: async () => ({ allowed: true }) }))
+
 // ── the code under test ──────────────────────────────────────────────────────
 const { seedGroupOpening } = await import('../src/services/group-chat/instance')
 const { instanceService } = await import('../src/services/instance.service')
+const { instanceController } = await import('../src/controllers/instance.controller')
+const { playWsService } = await import('../src/services/play-ws.service')
 const svc = await import('../src/services/group-chat/authored-language')
 const { groupWitnessOf } = await import('../src/services/group-chat/witness')
 const { effectiveGroupReplyLanguage, effectiveReplyLanguage } = await import('../src/utils/reply-language')
@@ -1013,6 +1059,95 @@ await check('E an English re-seed keeps the save\'s own group_context opening li
   assert.equal(calls.length, 0, 'English makes no call')
 })
 
+// ── F. the frames the app reads to draw its "Chat language" row (§9) ────────
+// An English group chat has no `groupEntry` to translate, so before this fix it
+// never carried `reply_languages` and the row never appeared. The pair must ride
+// on every group frame while the group switch is on, and on none while it is off.
+const GROUP_FIELDS_EN = {
+  reply_language: 'en',
+  reply_languages: [
+    { code: 'en', label: 'English' },
+    { code: 'pt', label: 'Português' },
+    { code: 'es', label: 'Español' },
+  ],
+}
+
+type Frame = { type?: string; data?: Record<string, unknown> }
+
+function socketFixture() {
+  const frames: Frame[] = []
+  const socket = {
+    raw: { send: () => undefined },
+    data: { _user: { id: PLAYER_ID, tier: 'free' }, jwt: { verify: async () => false }, query: {} },
+    send: (text: string) => { frames.push(JSON.parse(text) as Frame) },
+    close: () => undefined,
+  }
+  return { frames, socket }
+}
+
+/** Drive the real socket handler with the save `loadInstance` would return. */
+async function loadFrame(instance: Row, template: Row): Promise<Frame | undefined> {
+  loadState = {
+    instance, template, recentEvents: [], memories: [], characters: [],
+    operation: null, eventWindow: { limit: 0, total: 0, hasOlder: false },
+  }
+  const { frames, socket } = socketFixture()
+  await playWsService.handleMessage(socket as never, { action: 'load_instance', instance_id: instance._id.toHexString() })
+  return frames.find((frame) => frame.type === 'instance_loaded')
+}
+
+await check('F load: an English group frame carries the pair while the group switch is on', async () => {
+  const { tpl, instance } = await seedSave(null)
+  try {
+    const frame = await loadFrame(instance, tpl)
+    assert.ok(frame, 'the load answered')
+    assert.equal(frame!.data?.reply_language, 'en', 'the English chat names its language')
+    assert.deepEqual(frame!.data?.reply_languages, GROUP_FIELDS_EN.reply_languages, 'the row has its list')
+  } finally {
+    loadState = null
+  }
+})
+
+await check('F load: with the group switch off the frame carries no language pair', async () => {
+  const { tpl, instance } = await seedSave(null)
+  auditEnv.GROUP_REPLY_LANGUAGES = []
+  try {
+    const frame = await loadFrame(instance, tpl)
+    assert.ok(frame, 'the load answered')
+    assert.equal('reply_language' in (frame!.data ?? {}), false, 'no code is added')
+    assert.equal('reply_languages' in (frame!.data ?? {}), false, 'no list is added, so the row stays hidden')
+  } finally {
+    auditEnv.GROUP_REPLY_LANGUAGES = ['pt', 'es']
+    loadState = null
+  }
+})
+
+await check('F create: an English group save carries the pair while the group switch is on', async () => {
+  const tpl = resetWorld()
+  const result = await instanceController.create({
+    user: { id: PLAYER_ID, tier: 'free' } as never,
+    body: { template_id: tpl._id.toHexString() },
+  }) as unknown as Record<string, unknown>
+  assert.equal(result.reply_language, 'en', 'the English chat names its language')
+  assert.deepEqual(result.reply_languages, GROUP_FIELDS_EN.reply_languages, 'the row has its list')
+  assert.equal(callsOf('group_authored_language').length, 0, 'an English create makes no call')
+})
+
+await check('F create: with the group switch off the frame carries no language pair', async () => {
+  const tpl = resetWorld()
+  auditEnv.GROUP_REPLY_LANGUAGES = []
+  try {
+    const result = await instanceController.create({
+      user: { id: PLAYER_ID, tier: 'free' } as never,
+      body: { template_id: tpl._id.toHexString() },
+    }) as unknown as Record<string, unknown>
+    assert.equal('reply_language' in result, false, 'no code is added')
+    assert.equal('reply_languages' in result, false, 'no list is added, so the row stays hidden')
+  } finally {
+    auditEnv.GROUP_REPLY_LANGUAGES = ['pt', 'es']
+  }
+})
+
 if (fail > 0) {
   console.log(`\ngroup authored language audit: ${pass} passed, ${fail} failed`)
   process.exit(1)
@@ -1035,6 +1170,8 @@ async function runBites() {
   const svcFile = 'src/services/group-chat/authored-language.ts'
   const instanceFile = 'src/services/group-chat/instance.ts'
   const instanceServiceFile = 'src/services/instance.service.ts'
+  const controllerFile = 'src/controllers/instance.controller.ts'
+  const wsFile = 'src/services/play-ws.service.ts'
 
   const mutations: Mutation[] = [
     { name: '1 a read waits for a model', check: 'A reading is cache-first: a stored rendering wins, a miss is the authored text',
@@ -1110,6 +1247,18 @@ async function runBites() {
       edits: [[instanceFile, "          'data.ai_response': ai_response,", "          'data.ai_response': seedText,"]] },
     { name: '27 the rewrite answers nothing when it rewrote', check: 'D settings: a group save accepts a language and remembers the account preference',
       edits: [[instanceServiceFile, '        openingChanged = await rewriteGroupOpeningLanguage({ instance: result, entry: groupNext ?? null })', '        await rewriteGroupOpeningLanguage({ instance: result, entry: groupNext ?? null })']] },
+    // §9: the pair rides on every group frame. Each mutation restores the old
+    // gate — the pair only inside the `groupEntry` branch — in one file.
+    { name: '28 the load hides the pair from an English group', check: 'F load: an English group frame carries the pair while the group switch is on',
+      edits: [
+        [wsFile, "          if (isGroup) {\n            responseState = { ...responseState, ...(groupFrameLanguageFields(state.instance) ?? {}) }\n          }\n", ''],
+        [wsFile, "              ...(localized.characters !== undefined ? { characters: localized.characters as never } : {}),\n            }\n", "              ...(localized.characters !== undefined ? { characters: localized.characters as never } : {}),\n              ...(groupFrameLanguageFields(state.instance) ?? {}),\n            }\n"],
+      ] },
+    { name: '29 create hides the pair from an English group', check: 'F create: an English group save carries the pair while the group switch is on',
+      edits: [
+        [controllerFile, "import { groupFrameLanguageFields, localizeGroupPayload } from '../services/group-chat/authored-language'", "import { groupFrameLanguage, groupFrameLanguageFields, localizeGroupPayload } from '../services/group-chat/authored-language'"],
+        [controllerFile, '...(groupFrameLanguageFields(result.instance) ?? {})', '...(entry ? groupFrameLanguage(result.instance) : {})'],
+      ] },
   ]
 
   try {
