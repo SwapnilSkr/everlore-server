@@ -106,7 +106,7 @@ function subjectOf(gender: AuthoredGender | undefined): string | undefined {
 }
 
 /** A member's authored gender: its own field first, then the authored `group`. */
-function memberGender(member: { gender?: string; group?: { gender?: string } } | null | undefined): AuthoredGender | undefined {
+export function memberGender(member: { gender?: string; group?: { gender?: string } } | null | undefined): AuthoredGender | undefined {
   const gender = member?.gender ?? member?.group?.gender
   return gender === 'male' || gender === 'female' || gender === 'non_binary' ? gender : undefined
 }

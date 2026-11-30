@@ -57,6 +57,14 @@ const EN_OPENING = 'Elena: You are late again, Jess.'
 const OPENING_TEXT = EN_OPENING.replace('Elena: ', '')
 const PT_OPENING_LINE = 'Você está atrasada de novo, Jess.'
 const ES_OPENING_LINE = 'Llegas tarde otra vez, Jess.'
+// The SAME English line spoken by a woman and by a man (§8): the translator
+// renders it in the speaker's gender, so the two must never share one rendering.
+// `acordada` / `acordado` is the live bug (live run 5: the woman said "acordado").
+const EN_OPENING_GENDERED = 'I have been awake for hours.'
+const EN_OPENING_PLAIN = 'The door opened by itself.'
+const PT_OPENING_FEMALE = 'Estou acordada há horas.'
+const PT_OPENING_MALE = 'Estou acordado há horas.'
+const PT_OPENING_PLAIN = 'A porta abriu sozinha.'
 const EN_STATUS = 'Wiping the counter, humming.'
 const PT_STATUS = 'Limpando o balcão, cantarolando.'
 const ES_STATUS = 'Limpiando el mostrador, tarareando.'
@@ -67,6 +75,7 @@ const PT_TRANSLATIONS: Record<string, string> = {
   friend: 'amigo',
   [EN_STATUS]: PT_STATUS,
   [OPENING_TEXT]: PT_OPENING_LINE,
+  [EN_OPENING_PLAIN]: PT_OPENING_PLAIN,
 }
 const ES_TRANSLATIONS: Record<string, string> = {
   [EN_DESCRIPTION]: ES_DESCRIPTION,
@@ -123,6 +132,19 @@ function genderAnswer(items: ReadonlyArray<{ text: string; subject?: string }>):
       let rendered = PT_TRANSLATIONS[text] ?? text
       if (text === EN_GENDERED_ROLE && subject === 'a woman') rendered = PT_FEMALE_ROLE
       if (text === EN_GENDERED_ROLE && subject === 'a man') rendered = PT_MALE_ROLE
+      return { written_in: 'en', text: rendered }
+    }) }),
+  }
+}
+
+/** The opening's answer: the SAME English line for a woman and for a man comes
+ *  back as two different renderings, as a real translator would write it. */
+function openingAnswer(items: ReadonlyArray<{ text: string; subject?: string }>): { content: string } {
+  return {
+    content: JSON.stringify({ items: items.map(({ text, subject }) => {
+      let rendered = PT_TRANSLATIONS[text] ?? text
+      if (text === EN_OPENING_GENDERED && subject === 'a woman') rendered = PT_OPENING_FEMALE
+      if (text === EN_OPENING_GENDERED && subject === 'a man') rendered = PT_OPENING_MALE
       return { written_in: 'en', text: rendered }
     }) }),
   }
@@ -466,7 +488,7 @@ mock.module('../src/middleware/auth', () => ({ verifyWsToken: async () => null }
 mock.module('../src/middleware/rate-limit', () => ({ rateLimit: async () => ({ allowed: true }) }))
 
 // ── the code under test ──────────────────────────────────────────────────────
-const { seedGroupOpening } = await import('../src/services/group-chat/instance')
+const { groupOpeningShown, seedGroupOpening } = await import('../src/services/group-chat/instance')
 const { instanceService } = await import('../src/services/instance.service')
 const { instanceController } = await import('../src/controllers/instance.controller')
 const { playWsService } = await import('../src/services/play-ws.service')
@@ -1382,6 +1404,137 @@ await check('G the read path finds what the fill stored for each member (real fi
   assert.equal(cards[1].role, PT_MALE_ROLE, 'the man\'s card reads his own rendering')
 })
 
+// ── H. the opening lines carry their speaker's gender (§8) ──────────────────
+/** A template whose opening has one English line spoken by a woman and by a man,
+ *  plus a line by a member with no authored gender. */
+function openingTemplate(): Row {
+  const statuses = { morning: EN_STATUS, afternoon: EN_STATUS, evening: EN_STATUS, night: EN_STATUS }
+  return groupTemplate({
+    opening_lines: [
+      { name: 'Elena', text: EN_OPENING_GENDERED },
+      { name: 'Salko', text: EN_OPENING_GENDERED },
+      { name: 'Jess', text: EN_OPENING_PLAIN },
+    ],
+    seed_cast: [
+      { name: 'Elena', role: EN_ROLE, persona: 'Warm and teasing.', statuses, group: { age: 28, gender: 'female', talkativeness: 5, speech: 'Teasing.', wants: 'Closeness.', start_bond: 'acquaintance' } },
+      { name: 'Salko', role: EN_ROLE, persona: 'Dry.', statuses, group: { age: 31, gender: 'male', talkativeness: 4, speech: 'Dry.', wants: 'Sleep.', start_bond: 'acquaintance' } },
+      { name: 'Jess', role: 'friend', persona: 'Bold.', group: { age: 30, talkativeness: 6, speech: 'Fast.', wants: 'Fun.', start_bond: 'acquaintance' } },
+    ],
+  })
+}
+
+/** A cast member as `groupOpeningShown` reads it: its name and its authored gender. */
+function memberOf(name: string, gender?: 'male' | 'female') {
+  return {
+    id: new ObjectId().toHexString(),
+    name,
+    group: { age: 30, talkativeness: 5, speech: 'Dry.', wants: 'Sleep.', start_bond: 'acquaintance', ...(gender ? { gender } : {}) },
+  }
+}
+
+/** The request's item array exactly as sent: a member's item is `{text, subject}`. */
+function rawItemsFromRequest(messages: Array<{ content: string }> | undefined): unknown[] {
+  const match = String(messages?.[1]?.content ?? '').match(/<authored>\n([\s\S]*)\n<\/authored>/)
+  if (!match) return []
+  try {
+    const parsed: unknown = JSON.parse(match[1])
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+await check('H create: each opening line is requested with its speaker\'s subject and shown its own rendering', async () => {
+  resetWorld({ template: openingTemplate() })
+  const tpl = coll('world_templates').rows[0]
+  const instance = instanceDocument(tpl, { reply_language: 'pt', reply_language_source: 'player' })
+  coll('world_instances').rows.push(clone(instance))
+  seedCharacters(instance)
+  setScript('group_authored_language', () => openingAnswer(itemsFromRequest(calls.at(-1)?.messages ?? [])))
+  await seedGroupOpening(instance as never, tpl as never, 'Test Player')
+  await svc.settleAuthoredBackground()
+
+  // (a) the woman's line carries "a woman", the man's line "a man".
+  const openingCall = callsOf('group_authored_language')
+    .find((call) => itemsFromRequest(call.messages).some((item) => item.text === EN_OPENING_GENDERED))
+  assert.ok(openingCall, 'the opening is one of the calls')
+  const items = itemsFromRequest(openingCall!.messages)
+  assert.equal(items.filter((item) => item.text === EN_OPENING_GENDERED && item.subject === 'a woman').length, 1,
+    'the woman\'s line asks for a woman')
+  assert.equal(items.filter((item) => item.text === EN_OPENING_GENDERED && item.subject === 'a man').length, 1,
+    'the man\'s line asks for a man')
+
+  // Each shown line is its own rendering: the same English line is "acordada" for
+  // Elena and "acordado" for Salko — the live bug (run 5) is here asserted on.
+  const event = seedEventOf(instance._id)
+  assert.equal(event.data.ai_response, `Elena: ${PT_OPENING_FEMALE}\nSalko: ${PT_OPENING_MALE}\nJess: ${PT_OPENING_PLAIN}`,
+    'every line is shown in its own speaker\'s gender')
+  assert.deepEqual(instance.group_context.opening_lines, [
+    { name: 'Elena', text: PT_OPENING_FEMALE },
+    { name: 'Salko', text: PT_OPENING_MALE },
+    { name: 'Jess', text: PT_OPENING_PLAIN },
+  ])
+  // The witness stays the authored English, each line with its own character.
+  assert.deepEqual(event.data.witness, {
+    lang: 'pt',
+    player_input: '',
+    lines: [
+      { character_id: coll('characters').rows.find((c) => c.canonical_name === 'Elena')!._id.toHexString(), text: EN_OPENING_GENDERED },
+      { character_id: coll('characters').rows.find((c) => c.canonical_name === 'Salko')!._id.toHexString(), text: EN_OPENING_GENDERED },
+      { character_id: coll('characters').rows.find((c) => c.canonical_name === 'Jess')!._id.toHexString(), text: EN_OPENING_PLAIN },
+    ],
+  }, 'the witness is the authored English, unchanged')
+  assert.equal(event.data.witness_status, undefined)
+})
+
+await check('H the same text by a woman and by a man is two keys and two renderings; one gender still goes out once', async () => {
+  resetWorld({ template: openingTemplate() })
+  const tpl = coll('world_templates').rows[0]
+  const instance = instanceDocument(tpl, { reply_language: 'pt', reply_language_source: 'player' })
+  coll('world_instances').rows.push(clone(instance))
+  seedCharacters(instance)
+  setScript('group_authored_language', () => openingAnswer(itemsFromRequest(calls.at(-1)?.messages ?? [])))
+  await seedGroupOpening(instance as never, tpl as never, 'Test Player')
+  await svc.settleAuthoredBackground()
+
+  // (b) the two renderings are stored under two keys.
+  const rendered = coll('world_derivations').rows.map((row) => row.value.text)
+  assert.ok(rendered.includes(PT_OPENING_FEMALE), 'the woman\'s rendering is cached')
+  assert.ok(rendered.includes(PT_OPENING_MALE), 'the man\'s rendering is cached')
+  assert.equal(coll('world_derivations').rows.filter(
+    (row) => row.value.text === PT_OPENING_FEMALE || row.value.text === PT_OPENING_MALE,
+  ).length, 2, 'two genders are two keys')
+
+  // A second woman with the same line: ONE item for women, one for the man.
+  resetWorld()
+  const pt = effectiveReplyLanguage('pt', ['pt', 'es'])!
+  setScript('group_authored_language', () => openingAnswer(itemsFromRequest(calls.at(-1)?.messages ?? [])))
+  const authored = [
+    { name: 'Elena', text: EN_OPENING_GENDERED },
+    { name: 'Salko', text: EN_OPENING_GENDERED },
+    { name: 'Mira', text: EN_OPENING_GENDERED },
+  ]
+  const opening = await groupOpeningShown(authored, [memberOf('Elena', 'female'), memberOf('Salko', 'male'), memberOf('Mira', 'female')] as never, pt)
+  const items = itemsFromRequest(callsOf('group_authored_language')[0].messages)
+  assert.equal(items.filter((item) => item.text === EN_OPENING_GENDERED).length, 2, 'two genders, two items; the second woman shares the first')
+  assert.deepEqual(opening.shown.map((line) => line.text), [PT_OPENING_FEMALE, PT_OPENING_MALE, PT_OPENING_FEMALE],
+    'each shown line is its own rendering')
+})
+
+await check('H a speaker with no authored gender keeps today\'s ungendered request and key', async () => {
+  resetWorld()
+  const pt = effectiveReplyLanguage('pt', ['pt', 'es'])!
+  setScript('group_authored_language', () => openingAnswer(itemsFromRequest(calls.at(-1)?.messages ?? [])))
+  // (c) nobody's line: a plain string in the request, today's key.
+  const opening = await groupOpeningShown([{ name: 'Jess', text: EN_OPENING_PLAIN }], [memberOf('Jess')] as never, pt)
+  assert.equal(opening.shown[0].text, PT_OPENING_PLAIN, 'the line is still translated')
+  const raw = rawItemsFromRequest(callsOf('group_authored_language')[0].messages)
+  assert.equal(typeof raw[0], 'string', 'an ungendered item is a plain string, as before')
+  const digest = createHash('sha256').update(`${pt.code}\n${EN_OPENING_PLAIN}`, 'utf8').digest('hex')
+  assert.equal(coll('world_derivations').rows[0]._id, `group_authored_language:${svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION}:${digest}`,
+    'the key is exactly code + text, no gender segment')
+})
+
 if (fail > 0) {
   console.log(`\ngroup authored language audit: ${pass} passed, ${fail} failed`)
   process.exit(1)
@@ -1417,7 +1570,7 @@ async function runBites() {
     { name: '4 the cache key ignores the language', check: 'A reading is cache-first: a stored rendering wins, a miss is the authored text',
       edits: [[svcFile, 'return gender ? `${entry.code}\\n${gender}\\n${text}` : `${entry.code}\\n${text}`', 'return gender ? `${gender}\\n${text}` : text']] },
     { name: '5 the seed does not translate the opening', check: "C create: the opening is shown in the chat's language, witness is the authored English",
-      edits: [[instanceFile, '  const translated = await translateAuthoredTexts({ entry, texts: authored.map(line => line.text), people })', '  const translated = new Map<string, string>()']] },
+      edits: [[instanceFile, '  const translated = await translateAuthoredItems({ entry, items, people })', '  const translated = new Map<string, string>()']] },
     { name: '6 the witness is the shown text, not the authored English', check: "C create: the opening is shown in the chat's language, witness is the authored English",
       edits: [[instanceFile, 'lines: authored.map(line => ({ character_id:', 'lines: shown.map(line => ({ character_id:']] },
     { name: '7 a failure is written as a witness', check: 'C create: a failed opening translation shows the authored line and marks no witness copy',
@@ -1523,6 +1676,15 @@ async function runBites() {
         [wsFile, "          if (isGroup) {\n            responseState = { ...responseState, ...(groupFrameLanguageFields(state.instance) ?? {}) }\n          }\n", ''],
         [wsFile, "              ...(localized.characters !== undefined ? { characters: localized.characters as never } : {}),\n            }\n", "              ...(localized.characters !== undefined ? { characters: localized.characters as never } : {}),\n              ...(groupFrameLanguageFields(state.instance) ?? {}),\n            }\n"],
       ] },
+    // The opening's speaker gender (§8): each mutation drops one half of the fix.
+    { name: '46 the opening drops its speaker\'s gender', check: 'H create: each opening line is requested with its speaker\'s subject and shown its own rendering',
+      edits: [[instanceFile,
+        '    const gender = memberGender(members.find(member => member.name === line.name))\n    return gender ? { text: line.text, gender } : { text: line.text }',
+        '    return { text: line.text }']] },
+    { name: '47 the opening reads its text back by plain text', check: 'H create: each opening line is requested with its speaker\'s subject and shown its own rendering',
+      edits: [[instanceFile,
+        '  const shown = authored.map((line, index) => ({ ...line, text: translated.get(authoredItemKey(items[index])) ?? line.text }))',
+        '  const shown = authored.map(line => ({ ...line, text: new Map(authored.map((l, i) => [l.text, translated.get(authoredItemKey(items[i])) ?? l.text])).get(line.text) as string }))']] },
     { name: '29 create hides the pair from an English group', check: 'F create: an English group save carries the pair while the group switch is on',
       edits: [
         [controllerFile, "import { groupFrameLanguageFields, localizeGroupPayload } from '../services/group-chat/authored-language'", "import { groupFrameLanguage, groupFrameLanguageFields, localizeGroupPayload } from '../services/group-chat/authored-language'"],

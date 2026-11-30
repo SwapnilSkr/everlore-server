@@ -13,7 +13,13 @@ import { log } from '../../utils/logger'
 import { idString } from '../../utils/mongo-id'
 import { effectiveGroupReplyLanguage, type ReplyLanguageEntry } from '../../utils/reply-language'
 import type { GroupWitness } from '../../utils/witness'
-import { runAuthoredBackground, translateAuthoredTexts, translateGroupAuthored } from './authored-language'
+import {
+  authoredItemKey,
+  memberGender,
+  runAuthoredBackground,
+  translateAuthoredItems,
+  translateGroupAuthored,
+} from './authored-language'
 
 export interface GroupContext {
   static_prompt: string
@@ -60,8 +66,15 @@ export async function groupOpeningShown(
 ): Promise<GroupOpeningShown> {
   if (!entry) return { authored, shown: authored, witnessFields: {} }
   const people = authored.map(line => line.name)
-  const translated = await translateAuthoredTexts({ entry, texts: authored.map(line => line.text), people })
-  const shown = authored.map(line => ({ ...line, text: translated.get(line.text) ?? line.text }))
+  // A line a member speaks carries that member's authored gender (§8): the same
+  // English line spoken by a woman and by a man is two items, two keys and two
+  // renderings. A line by nobody in the cast carries no gender, exactly as before.
+  const items = authored.map(line => {
+    const gender = memberGender(members.find(member => member.name === line.name))
+    return gender ? { text: line.text, gender } : { text: line.text }
+  })
+  const translated = await translateAuthoredItems({ entry, items, people })
+  const shown = authored.map((line, index) => ({ ...line, text: translated.get(authoredItemKey(items[index])) ?? line.text }))
   if (shown.every((line, index) => line.text === authored[index].text)) {
     return {
       authored, shown,
