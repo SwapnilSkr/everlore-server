@@ -21,6 +21,8 @@ import { familyExpandedKeys } from '../utils/narrative-styles'
 import { extractTemplateCast } from '../../worker/lib/template-cast-extractor'
 import { FIELD_LIMITS } from '../schemas/template.schema'
 import { moderationService } from './moderation.service'
+import { searchTemplateIds } from './world-language.service'
+import type { ReplyLanguageEntry } from '../utils/reply-language'
 import { log } from '../utils/logger'
 import { hasMeaningfulWorldEdit, publishReviewUpdate } from '../utils/world-review'
 import {
@@ -246,6 +248,8 @@ export interface TemplateListFilters {
   genre?: Genre
   styles?: string[]
   sort?: 'foryou' | 'new'
+  /** The app's language, so a search also matches the text it shows. */
+  searchLanguage?: ReplyLanguageEntry
 }
 
 /** One narration voice's counts inside a shelf, split by kind. */
@@ -683,10 +687,15 @@ export const templateService = {
     // discovery filter's own $or.
     const clauses: Record<string, unknown>[] = []
     if (search) {
-      clauses.push({ $or: [
+      const matches: Record<string, unknown>[] = [
         { title: { $regex: search, $options: 'i' } },
         { description: { $regex: search, $options: 'i' } },
-      ] })
+      ]
+      if (filters.searchLanguage) {
+        const ids = await searchTemplateIds(filters.searchLanguage, search)
+        if (ids.length) matches.push({ _id: { $in: ids } })
+      }
+      clauses.push({ $or: matches })
     }
     if (filters.kind) {
       // kind is absent on worlds written before characters existed; the model

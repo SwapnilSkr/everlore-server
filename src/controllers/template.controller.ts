@@ -40,6 +40,7 @@ export const templateController = {
     user: AuthUser | null
     headers: Record<string, string | undefined>
   }) => {
+    const entry = appLanguageEntry(headers?.['x-app-language'])
     const result = await templateService.listPublished(
       Number(query.page) || 1,
       Number(query.limit) || 20,
@@ -50,10 +51,10 @@ export const templateController = {
         genre: query.genre,
         styles: query.styles ? query.styles.split(',') : undefined,
         sort: query.sort,
+        searchLanguage: entry,
       },
     )
     const templates = result.templates.map(publicGroupTemplate)
-    const entry = appLanguageEntry(headers?.['x-app-language'])
     return { ...result, templates: entry ? await localizeWorldTemplates(templates, { entry, requesterId: user?.id }) : templates }
   },
 

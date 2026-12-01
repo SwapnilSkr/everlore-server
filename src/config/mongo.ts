@@ -37,6 +37,7 @@ import type { ContentReportDoc } from '../models/content-report.model'
 import { APP_RELEASE_COLLECTION, type AppReleaseDoc } from '../models/app-release.model'
 import { RELEASE_NOTES_COLLECTION, type ReleaseNoteDoc } from '../models/release-note.model'
 import { WORLD_DERIVATIONS_COLLECTION } from '../models/world-derivation.model'
+import { WORLD_TEXT_TRANSLATIONS_COLLECTION, type WorldTextTranslationDoc } from '../models/world-text-translation.model'
 
 let client: MongoClient | null = null
 let database: Db | null = null
@@ -75,6 +76,8 @@ export const mongoColl = {
   /** Content-keyed cache of world-text-only model answers; read by `_id` only. */
   worldDerivations: () =>
     coll<import('../models/world-derivation.model').WorldDerivationDoc>(WORLD_DERIVATIONS_COLLECTION),
+  /** A listed world's shown text per language, for Explore search (`_id` is a string). */
+  worldTextTranslations: () => coll<WorldTextTranslationDoc>(WORLD_TEXT_TRANSLATIONS_COLLECTION),
   personas: () => coll<WithoutId<PersonaDoc>>(COLLECTIONS.personas),
   deadLetterJobs: () => coll<WithoutId<DeadLetterJobDoc>>(COLLECTIONS.dead_letter_jobs),
   generationLogs: () => coll<WithoutId<GenerationLogDoc>>(COLLECTIONS.generation_logs),
@@ -128,6 +131,7 @@ export async function connectMongo(): Promise<Db> {
   await ensureEverloreIndexes(database)
   await database.collection(COLLECTIONS.push_devices).createIndex({ token: 1 }, { unique: true, name: 'push_token_unique' })
   await database.collection(COLLECTIONS.push_devices).createIndex({ player_id: 1 })
+  await database.collection(WORLD_TEXT_TRANSLATIONS_COLLECTION).createIndex({ lang: 1 }, { name: 'world_text_lang' })
   await database.collection(COLLECTIONS.group_bond_changes).createIndexes([
     { key: { instance_id: 1, created_at: 1, _id: 1 }, name: 'group_bond_fold' },
     { key: { instance_id: 1, character_id: 1, thread: 1, batch_end_sequence: 1 }, name: 'group_bond_chat_once', unique: true, partialFilterExpression: { reason: 'chat' } },

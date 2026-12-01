@@ -20,20 +20,28 @@ import {
   type ReplyLanguageEntry,
 } from '../utils/reply-language'
 import {
+  authoredItemKey,
   cacheInput,
   newAuthoredWarm,
   primeAuthoredWarm,
   runAuthoredBackground,
   translateAuthoredItems,
+  type AuthoredLanguageDeps,
   type AuthoredLanguageWarm,
 } from './group-chat/authored-language'
+import { mongoColl } from '../config/mongo'
 import { idString } from '../utils/mongo-id'
+import { escapeRegExp } from '../utils/name-match'
+import { log } from '../utils/logger'
+import type { ObjectId } from 'mongodb'
+import type { WorldTextTranslationDoc } from '../models/world-text-translation.model'
 import type { StatDefinitionDoc, WorldTemplateDoc } from '../models/world-template.model'
 
 /** The overlay keys the contract adds; never part of the stored document. */
 interface WorldOverlay {
   title?: string
   description?: string
+  global_lore?: string
   base_stats_template?: Record<string, StatDefinitionDoc>
   stat_labels?: Record<string, string>
   display_language?: string
@@ -71,6 +79,16 @@ export function worldDisplayTexts(t: Partial<WorldTemplateDoc>): string[] {
   return texts
 }
 
+/** The world page's own texts: small, so chunks carry several of them. */
+export const WORLD_TEXT_DEPS = { chunkSize: 4, maxTokens: 6000, budgetMs: 60_000, splitOnFailure: true } as const
+/** A world's lore is one long text: alone it gets the largest cap and budget. */
+export const WORLD_LORE_DEPS = { chunkSize: 1, maxTokens: 8000, budgetMs: 90_000, splitOnFailure: false } as const
+
+/** The long text a world's page shows: its lore, when it has one. */
+export function worldLongTexts(t: Partial<WorldTemplateDoc>): string[] {
+  return typeof t.global_lore === 'string' && t.global_lore.trim() ? [t.global_lore] : []
+}
+
 export interface WorldLanguageDeps {
   /** Injected in audits so the overlay never touches Mongo. */
   prime?: typeof primeAuthoredWarm
@@ -98,7 +116,9 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
     const entry = params.entry
     const ownedByRequester = (t: T) => Boolean(params.requesterId && idString(t.creator_id) === params.requesterId)
     const statsOnly = (t: T) => Boolean(params.statsOnly) || ownedByRequester(t)
-    const texts = templates.flatMap((t) => statsOnly(t) ? Object.keys(t.base_stats_template ?? {}) : worldDisplayTexts(t))
+    const texts = templates.flatMap((t) => statsOnly(t)
+      ? Object.keys(t.base_stats_template ?? {})
+      : [...worldDisplayTexts(t), ...worldLongTexts(t)])
     if (!texts.length) return templates
 
     const warm: AuthoredLanguageWarm = newAuthoredWarm()
@@ -117,6 +137,7 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
       if (!onlyStats) {
         if (typeof template.title === 'string') next.title = shown(template.title)
         if (typeof template.description === 'string') next.description = shown(template.description)
+        if (typeof template.global_lore === 'string') next.global_lore = shown(template.global_lore)
         const stats: Record<string, StatDefinitionDoc> = {}
         for (const [key, def] of Object.entries(template.base_stats_template ?? {})) {
           stats[key] = typeof def.description === 'string' ? { ...def, description: shown(def.description) } : def
@@ -139,6 +160,98 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
   }
 }
 
+interface WorldTranslateDeps extends AuthoredLanguageDeps {
+  /** The batch translator, injectable so an audit never touches the network. */
+  translate?: typeof translateAuthoredItems
+}
+
+/**
+ * Fill every text a world shows in one language: the page's texts, its lore,
+ * then the search document Explore reads. Cached texts cost nothing, so a
+ * re-run only backfills the search store. Never awaited by a request.
+ */
+export async function translateWorld(
+  template: Partial<WorldTemplateDoc>,
+  entry: ReplyLanguageEntry,
+  deps: WorldTranslateDeps = {},
+): Promise<void> {
+  const { translate, ...modelDeps } = deps
+  const translateItems = translate ?? translateAuthoredItems
+  const shown = await translateItems(
+    { entry, items: worldDisplayTexts(template).map((text) => ({ text })) },
+    { ...WORLD_TEXT_DEPS, ...modelDeps },
+  )
+  await translateItems(
+    { entry, items: worldLongTexts(template).map((text) => ({ text })) },
+    { ...WORLD_LORE_DEPS, ...modelDeps },
+  )
+  await storeWorldSearchText(template, entry, shown)
+}
+
+/**
+ * A world's shown title and description, stored per language so Explore can
+ * search them. Never throws: this row is an index, not a source of truth.
+ */
+export async function storeWorldSearchText(
+  template: Partial<WorldTemplateDoc>,
+  entry: ReplyLanguageEntry,
+  shown: Map<string, string>,
+  deps: { upsert?: (doc: WorldTextTranslationDoc) => Promise<void> } = {},
+): Promise<void> {
+  try {
+    const title = shown.get(authoredItemKey({ text: String(template.title ?? '') })) ?? template.title
+    const description = shown.get(authoredItemKey({ text: String(template.description ?? '') })) ?? template.description
+    if (title === template.title && description === template.description) return
+    const id = template._id
+    if (!id) return
+    const doc: WorldTextTranslationDoc = {
+      _id: `${idString(id)}:${entry.code}`,
+      template_id: id,
+      lang: entry.code,
+      title: typeof title === 'string' ? title : '',
+      description: typeof description === 'string' ? description : '',
+      updated_at: new Date(),
+    }
+    await (deps.upsert ?? (async (row: WorldTextTranslationDoc) => {
+      await mongoColl.worldTextTranslations().replaceOne({ _id: row._id }, row, { upsert: true })
+    }))(doc)
+  } catch (err) {
+    log.warn('world_text_translations.store_failed', { code: entry.code, error: (err as Error).message })
+  }
+}
+
+/** A finder seam, so an audit reads the query without Mongo. */
+export type WorldSearchFinder = (
+  filter: { lang: string; $or: Array<Record<string, RegExp>> },
+  options: { projection: Record<string, number> },
+) => Promise<Array<{ template_id: ObjectId }>>
+
+/**
+ * The worlds whose shown title or description matches, in one language. The
+ * term is literal (a "+" is a plus, not a regex), caseless; an empty term or a
+ * failed read matches nothing, so a search never fails Explore.
+ */
+export async function searchTemplateIds(
+  entry: ReplyLanguageEntry,
+  term: string,
+  deps: { find?: WorldSearchFinder } = {},
+): Promise<ObjectId[]> {
+  const trimmed = String(term ?? '').trim()
+  if (!trimmed) return []
+  try {
+    const re = new RegExp(escapeRegExp(trimmed), 'i')
+    const find: WorldSearchFinder = deps.find ?? (async (filter, options) => {
+      const rows = await mongoColl.worldTextTranslations().find(filter, { projection: options.projection }).limit(200).toArray()
+      return rows.map((row) => ({ template_id: row.template_id }))
+    })
+    const rows = await find({ lang: entry.code, $or: [{ title: re }, { description: re }] }, { projection: { template_id: 1 } })
+    return rows.map((row) => row.template_id)
+  } catch (err) {
+    log.warn('world_text_translations.search_failed', { code: entry.code, error: (err as Error).message })
+    return []
+  }
+}
+
 /**
  * Fill a world's translations in the background, one batch per language. Never
  * awaited by a request: a publish answers at once, and a read that arrives
@@ -149,8 +262,7 @@ export function warmWorldLanguage(
   entries: ReplyLanguageEntry[],
   deps: { translate?: typeof translateAuthoredItems } = {},
 ): void {
-  const items = worldDisplayTexts(template).map((text) => ({ text }))
   for (const entry of entries) {
-    runAuthoredBackground((deps.translate ?? translateAuthoredItems)({ entry, items }))
+    runAuthoredBackground(translateWorld(template, entry, { translate: deps.translate }))
   }
 }

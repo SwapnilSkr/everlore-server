@@ -29,12 +29,23 @@ import { ObjectId } from 'mongodb'
 import {
   appLanguageEntry,
   localizeWorldTemplates,
+  searchTemplateIds,
+  storeWorldSearchText,
   worldDisplayTexts,
+  worldLongTexts,
   type WorldLanguageDeps,
+  type WorldSearchFinder,
 } from '../src/services/world-language.service'
-import { cacheInput, type AuthoredLanguageWarm } from '../src/services/group-chat/authored-language'
+import {
+  authoredItemKey,
+  cacheInput,
+  translateAuthoredItems,
+  type AuthoredLanguageWarm,
+  type GroupAuthoredRequest,
+} from '../src/services/group-chat/authored-language'
 import { enabledReplyLanguages, type ReplyLanguageEntry } from '../src/utils/reply-language'
 import type { WorldTemplateDoc } from '../src/models/world-template.model'
+import type { WorldTextTranslationDoc } from '../src/models/world-text-translation.model'
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 const ENABLED = ['pt', 'es']
@@ -272,6 +283,183 @@ check('(h) the controller reads the header, keeps the authoring read first and w
   controllerCheck(controller)
 })
 
+// ── (i) a truncated chunk: the world retries item by item, the group does not ──
+/** The texts one request's data block carries, in order. */
+function authoredItemsOf(request: GroupAuthoredRequest): string[] {
+  const content = String(request.messages[1]?.content ?? '')
+  const match = content.match(/<authored>\n([\s\S]*)\n<\/authored>/)
+  assert.ok(match, 'the request must carry a readable data block')
+  const parsed = JSON.parse(match[1]) as Array<string | { text: string }>
+  return parsed.map((item) => (typeof item === 'string' ? item : item.text))
+}
+
+/**
+ * A fake model. `truncateMultiple` makes every multi-text call answer with the
+ * wrong shape (a `finish_reason: 'length'` truncation); a single text is always
+ * accepted. The texts are long enough that the copy checks do not reject them.
+ */
+function fakeAuthoredCall(truncateMultiple: boolean) {
+  const requests: GroupAuthoredRequest[] = []
+  const call = async (request: GroupAuthoredRequest) => {
+    requests.push(request)
+    const texts = authoredItemsOf(request)
+    if (truncateMultiple && texts.length > 1) {
+      return { content: JSON.stringify({ items: texts.map(() => ({ written_in: 'other', text: 'cut' })) }), finishReason: 'length' }
+    }
+    return {
+      content: JSON.stringify({ items: texts.map((text) => ({ written_in: 'other', text: `PT ${text}` })) }),
+      finishReason: 'stop',
+    }
+  }
+  return { call, requests }
+}
+
+const SPLIT_ITEMS = [{ text: 'Alpha line' }, { text: 'Beta line' }, { text: 'Gamma line' }]
+
+check('(i) splitOnFailure retries a failed chunk item by item; the group default does not', async () => {
+  const split = fakeAuthoredCall(true)
+  const shown = await translateAuthoredItems(
+    { entry: entry('pt'), items: SPLIT_ITEMS },
+    { call: split.call, splitOnFailure: true },
+  )
+  for (const item of SPLIT_ITEMS) {
+    assert.equal(shown.get(authoredItemKey(item)), `PT ${item.text}`, 'each item alone must be accepted')
+  }
+  assert.equal(split.requests.length, 5, 'two chunk calls, then one per item')
+
+  const group = fakeAuthoredCall(true)
+  const unsplit = await translateAuthoredItems({ entry: entry('pt'), items: SPLIT_ITEMS }, { call: group.call })
+  for (const item of SPLIT_ITEMS) {
+    assert.equal(unsplit.get(authoredItemKey(item)), item.text, 'the group default leaves a failed chunk authored')
+  }
+  assert.equal(group.requests.length, 2, 'the group default makes exactly the calls it made before')
+})
+
+// ── (j) the world's cap and chunk size reach the request ───────────────────
+check('(j) maxTokens and chunkSize deps reach the request', async () => {
+  const accept = fakeAuthoredCall(false)
+  const texts = ['First text', 'Second text', 'Third text', 'Fourth text', 'Fifth text']
+  const shown = await translateAuthoredItems(
+    { entry: entry('pt'), items: texts.map((text) => ({ text })) },
+    { call: accept.call, maxTokens: 6000, chunkSize: 2, countTokens: () => 10_000 },
+  )
+  assert.equal(accept.requests.length, 3, 'chunkSize 2 over five texts is three calls')
+  for (const request of accept.requests) assert.equal(request.maxTokens, 6000, 'the cap must reach every request')
+  assert.deepEqual(accept.requests.map((request) => authoredItemsOf(request).length).sort(), [1, 2, 2], 'chunks keep the requested size')
+  for (const text of texts) assert.equal(shown.get(authoredItemKey({ text })), `PT ${text}`)
+})
+
+// ── (k) the world page's lore is overlaid, the authoring read's is not ─────
+check('(k) global_lore is overlaid for a listed world and never for stats-only', async () => {
+  const loreWorld = world({
+    id: '000000000000000000000006',
+    title: 'Lore World',
+    description: 'A short one.',
+  })
+  loreWorld.global_lore = 'Long lore about the coast.'
+  const map = ptMap()
+  map.set(cacheInput(entry('pt'), 'Lore World'), 'Mundo do Saber')
+  map.set(cacheInput(entry('pt'), 'A short one.'), 'Um curto.')
+  map.set(cacheInput(entry('pt'), 'Long lore about the coast.'), 'Longa lore sobre a costa.')
+
+  const { deps, reads } = mapCache(map)
+  const [shown] = await localizeWorldTemplates([loreWorld], { entry: entry('pt'), requesterId: null }, deps)
+  assert.equal(shown.global_lore, 'Longa lore sobre a costa.')
+  assert.ok(reads[0].includes('Long lore about the coast.'), 'the page read must carry the lore')
+
+  const { deps: statsDeps, reads: statsReads } = mapCache(map)
+  const [authoring] = await localizeWorldTemplates([loreWorld], { entry: entry('pt'), requesterId: null, statsOnly: true }, statsDeps)
+  assert.equal(authoring.global_lore, 'Long lore about the coast.', 'stats-only must never touch the lore')
+  assert.equal(statsReads[0].includes('Long lore about the coast.'), false, 'stats-only must not even read the lore')
+
+  assert.deepEqual(worldLongTexts({ global_lore: '  ' }), [])
+  assert.deepEqual(worldLongTexts({}), [])
+  assert.deepEqual(worldLongTexts({ global_lore: 'Lore' }), ['Lore'])
+})
+
+// ── (l) the search row is written only when the shown text changed ─────────
+check('(l) storeWorldSearchText writes a changed row, skips English, keys on id:lang', async () => {
+  const targetId = new ObjectId('000000000000000000000009')
+  const target: Partial<WorldTemplateDoc> = {
+    _id: targetId,
+    title: 'The Lantern Coast',
+    description: 'A foggy coast where every lamp remembers.',
+  }
+  const docs: WorldTextTranslationDoc[] = []
+  const upsert = async (doc: WorldTextTranslationDoc) => { docs.push(doc) }
+  const shownOf = (pairs: Record<string, string>) => new Map(
+    Object.entries(pairs).map(([text, rendered]) => [authoredItemKey({ text }), rendered]),
+  )
+
+  await storeWorldSearchText(target, entry('pt'), shownOf({}), { upsert })
+  await storeWorldSearchText(target, entry('pt'), shownOf({ 'The Lantern Coast': 'The Lantern Coast' }), { upsert })
+  assert.equal(docs.length, 0, 'an all-English row must not be written')
+
+  await storeWorldSearchText(target, entry('pt'), shownOf({ 'The Lantern Coast': 'A Costa da Lanterna' }), { upsert })
+  assert.equal(docs.length, 1, 'a changed title must be written')
+  assert.equal(docs[0]._id, `${targetId.toHexString()}:pt`)
+  assert.equal(docs[0].lang, 'pt')
+  assert.equal(docs[0].template_id, targetId)
+  assert.equal(docs[0].title, 'A Costa da Lanterna')
+  assert.equal(docs[0].description, 'A foggy coast where every lamp remembers.')
+  assert.ok(docs[0].updated_at instanceof Date)
+
+  await storeWorldSearchText(target, entry('pt'), shownOf({ 'A foggy coast where every lamp remembers.': 'Uma costa nebulosa.' }), { upsert })
+  assert.equal(docs.length, 2, 'a changed description must be written')
+  assert.equal(docs[1].description, 'Uma costa nebulosa.')
+})
+
+// ── (m) the search term is literal and the language is the header's ────────
+check('(m) searchTemplateIds escapes the term, filters by language, ignores an empty term', async () => {
+  const pt = entry('pt')
+  const plain = new ObjectId('000000000000000000000011')
+  const lookalike = new ObjectId('000000000000000000000012')
+  const rows = [
+    { template_id: plain, lang: 'pt', title: 'a+b guide', description: '' },
+    { template_id: lookalike, lang: 'pt', title: 'aaab', description: '' },
+  ]
+  const filters: Array<Record<string, unknown>> = []
+  const find: WorldSearchFinder = async (filter) => {
+    filters.push(filter)
+    const re = filter.$or[0].title as RegExp
+    return rows
+      .filter((row) => filter.lang === row.lang && (re.test(row.title) || re.test(row.description)))
+      .map((row) => ({ template_id: row.template_id }))
+  }
+
+  const ids = await searchTemplateIds(pt, 'a+b', { find })
+  assert.deepEqual(ids.map((id) => id.toHexString()), [plain.toHexString()], 'a "+" is a plus, not a repetition')
+  assert.equal(filters.length, 1)
+  assert.equal(filters[0].lang, 'pt')
+
+  assert.deepEqual(await searchTemplateIds(pt, '   ', { find }), [], 'an empty term matches nothing')
+  assert.equal(filters.length, 1, 'an empty term must not read the store')
+})
+
+// ── (n) the service only widens behind a searchLanguage guard ──────────────
+const templateServiceSource = readFileSync(`${root}/src/services/template.service.ts`, 'utf8')
+
+/** Reads the source's shape; a mutant source must fail it (see the bite). */
+function searchLanguageWiring(serviceSource: string, controllerSource: string) {
+  const listPublished = section(serviceSource, 'async listPublished(', 'async forYouPage(')
+  const searchBlock = section(listPublished, 'if (search) {', 'if (filters.kind)')
+  assert.ok(searchBlock.includes('if (filters.searchLanguage) {'), 'the translated search must be behind a searchLanguage guard')
+  assert.ok(searchBlock.includes('searchTemplateIds('), 'the service must query the translated store')
+  const guard = searchBlock.indexOf('if (filters.searchLanguage) {')
+  assert.ok(searchBlock.indexOf('_id: { $in:') > guard, 'the $in clause must sit inside the searchLanguage branch')
+
+  const listController = section(controllerSource, 'listPublished: async (', 'listGenres: async')
+  assert.ok(listController.includes('searchLanguage: entry'), 'the controller must pass the app language to the list')
+  assert.ok(
+    listController.indexOf('const entry =') < listController.indexOf('templateService.listPublished('),
+    'the entry must be computed before the service call',
+  )
+}
+
+check('(n) the search widens only inside a searchLanguage guard, and the controller passes it', () => {
+  searchLanguageWiring(templateServiceSource, controller)
+})
+
 // ── bites: each rule, removed, must make its check fail ────────────────────
 function replaceOnce(source: string, from: string, to: string, label: string): string {
   const parts = source.split(from)
@@ -291,6 +479,10 @@ async function mutatedService(source: string): Promise<ServiceModule> {
     .replaceAll("'../utils/reply-language'", `'${root}/src/utils/reply-language'`)
     .replaceAll("'./group-chat/authored-language'", `'${root}/src/services/group-chat/authored-language'`)
     .replaceAll("'../utils/mongo-id'", `'${root}/src/utils/mongo-id'`)
+    .replaceAll("'../config/mongo'", `'${root}/src/config/mongo'`)
+    .replaceAll("'../utils/name-match'", `'${root}/src/utils/name-match'`)
+    .replaceAll("'../utils/logger'", `'${root}/src/utils/logger'`)
+    .replaceAll("'../models/world-text-translation.model'", `'${root}/src/models/world-text-translation.model'`)
     .replaceAll("'../models/world-template.model'", `'${root}/src/models/world-template.model'`)
   writeFileSync(file, rewritten)
   return (await import(file)) as ServiceModule
@@ -324,6 +516,44 @@ async function biteCopiesUnchanged(source: string): Promise<boolean> {
   return shown !== alpha
 }
 
+type AuthoredModule = typeof import('../src/services/group-chat/authored-language')
+
+/** Import a mutated in-memory copy of the translator, so a bite runs the real code. */
+async function mutatedAuthored(source: string): Promise<AuthoredModule> {
+  const dir = mkdtempSync(join(tmpdir(), 'authored-language-'))
+  const file = join(dir, 'authored-language.ts')
+  const rewritten = source
+    .replaceAll("'../../../worker/lib/witness-copy'", `'${root}/worker/lib/witness-copy'`)
+    .replaceAll("'../../config/mongo'", `'${root}/src/config/mongo'`)
+    .replaceAll("'../../utils/logger'", `'${root}/src/utils/logger'`)
+    .replaceAll("'../../utils/reply-language'", `'${root}/src/utils/reply-language'`)
+    .replaceAll("'../../utils/token-counter'", `'${root}/src/utils/token-counter'`)
+    .replaceAll("'../../models/world-template.model'", `'${root}/src/models/world-template.model'`)
+    .replaceAll("'../../ai/client'", `'${root}/src/ai/client'`)
+    .replaceAll("'../../ai'", `'${root}/src/ai'`)
+    .replaceAll("'../world-derivations.service'", `'${root}/src/services/world-derivations.service'`)
+    .replaceAll("'./types'", `'${root}/src/services/group-chat/types'`)
+  writeFileSync(file, rewritten)
+  return (await import(file)) as AuthoredModule
+}
+
+async function biteSplitOnFailure(source: string): Promise<boolean> {
+  const { translateAuthoredItems: translate } = await mutatedAuthored(source)
+  const { call } = fakeAuthoredCall(true)
+  const shown = await translate({ entry: entry('pt'), items: SPLIT_ITEMS }, { call, splitOnFailure: true })
+  return shown.get(authoredItemKey(SPLIT_ITEMS[0])) !== `PT ${SPLIT_ITEMS[0].text}`
+}
+
+/** True when the check throws, which is what a caught mutant looks like. */
+function throwsLike(work: () => void): boolean {
+  try {
+    work()
+    return false
+  } catch {
+    return true
+  }
+}
+
 /** A mutant must be caught: `caught` is what the real check would see. */
 function bite(name: string, caught: boolean) {
   if (caught) {
@@ -353,6 +583,20 @@ async function runBites(): Promise<void> {
   // The "no change -> original object" rule removed: an untranslated world is a copy.
   const alwaysCopy = replaceOnce(service, 'if (!changed) return template', 'if (!changed) return next', 'the no-change rule')
   bite('the no-change rule', await biteCopiesUnchanged(alwaysCopy))
+
+  // splitOnFailure ignored: a truncated chunk's items are never retried alone.
+  const authored = readFileSync(`${root}/src/services/group-chat/authored-language.ts`, 'utf8')
+  const noSplit = replaceOnce(
+    authored,
+    'if (!deps.splitOnFailure || chunk.length === 1) return',
+    'if (true) return',
+    'the splitOnFailure branch',
+  )
+  bite('splitOnFailure', await biteSplitOnFailure(noSplit))
+
+  // The searchLanguage guard removed: the $in clause widens every search.
+  const noGuard = replaceOnce(templateServiceSource, 'if (filters.searchLanguage) {', 'if (true) {', 'the searchLanguage guard')
+  bite('the searchLanguage guard', throwsLike(() => searchLanguageWiring(noGuard, controller)))
 }
 
 if (process.argv.includes('--bites')) await runBites()

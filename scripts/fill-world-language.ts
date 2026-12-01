@@ -6,11 +6,13 @@
  * keys) and never call a model. This script is what fills that cache: publishing
  * a world warms it in the background, and this fills the ones already published.
  *
- * Dry run by default: prints how many worlds, how many distinct texts per
- * language, their total characters and an estimated cost. It never calls a
- * model and never writes. `--write` makes the calls, in slices of 40 texts,
- * one language at a time, and refuses (exit 2) when a run would exceed
- * `--max-texts N` (default 4000) distinct texts × languages.
+ * Dry run by default: prints how many worlds, how many distinct texts and how
+ * many lore texts per language, their characters and an estimated cost. It
+ * never calls a model and never writes. `--write` translates one world at a
+ * time (page texts, then lore, then the Explore search row), and refuses
+ * (exit 2) when a run would exceed `--max-texts N` (default 4000) distinct
+ * texts × languages, lore included. Cached texts cost nothing, so a re-run
+ * only backfills the search store.
  *
  *   bun --no-env-file run scripts/fill-world-language.ts                 # dry run
  *   bun --no-env-file run scripts/fill-world-language.ts --write --lang pt,es
@@ -22,8 +24,7 @@
  */
 import { connectMongo, mongoColl } from '../src/config/mongo'
 import { enabledReplyLanguages } from '../src/utils/reply-language'
-import { translateAuthoredItems } from '../src/services/group-chat/authored-language'
-import { worldDisplayTexts } from '../src/services/world-language.service'
+import { translateWorld, worldDisplayTexts, worldLongTexts } from '../src/services/world-language.service'
 import type { WorldTemplateDoc } from '../src/models/world-template.model'
 
 const HELP = `Fill every listed world's authored text in each enabled app language.
@@ -35,7 +36,6 @@ const HELP = `Fill every listed world's authored text in each enabled app langua
   --help                this text; needs no database`
 
 const DEFAULT_MAX_TEXTS = 4000
-const CHUNK = 40
 const USD_PER_CHAR_LANGUAGE = (1 / 4) * 2 * 1e-6 * 0.6
 
 interface Options {
@@ -83,6 +83,20 @@ function distinctTexts(templates: Partial<WorldTemplateDoc>[]): string[] {
   return texts
 }
 
+/** The distinct lore texts a page of worlds shows, in payload order. */
+function distinctLongTexts(templates: Partial<WorldTemplateDoc>[]): string[] {
+  const seen = new Set<string>()
+  const texts: string[] = []
+  for (const template of templates) {
+    for (const text of worldLongTexts(template)) {
+      if (seen.has(text)) continue
+      seen.add(text)
+      texts.push(text)
+    }
+  }
+  return texts
+}
+
 async function main() {
   const options = parseOptions(Bun.argv.slice(2))
   if (options.help) {
@@ -106,18 +120,21 @@ async function main() {
   await connectMongo()
   const cursor = mongoColl.worldTemplates().find(
     { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' } },
-    { projection: { title: 1, description: 1, base_stats_template: 1, kind: 1 } },
+    { projection: { title: 1, description: 1, global_lore: 1, base_stats_template: 1, kind: 1 } },
   )
   if (options.limitTemplates) cursor.limit(options.limitTemplates)
   const templates = await cursor.toArray()
   const texts = distinctTexts(templates)
+  const loreTexts = distinctLongTexts(templates)
   const chars = texts.reduce((sum, text) => sum + text.length, 0)
-  const perLanguageUsd = chars * USD_PER_CHAR_LANGUAGE
+  const loreChars = loreTexts.reduce((sum, text) => sum + text.length, 0)
+  const perLanguageUsd = (chars + loreChars) * USD_PER_CHAR_LANGUAGE
 
   console.log(`Listed worlds: ${templates.length}`)
   console.log(`Distinct texts: ${texts.length} (${chars} characters)`)
+  console.log(`Lore texts: ${loreTexts.length} (${loreChars} characters)`)
   for (const entry of languages) {
-    console.log(`  ${entry.code}: ${texts.length} texts, ${chars} characters, ~$${perLanguageUsd.toFixed(4)}`)
+    console.log(`  ${entry.code}: ${texts.length + loreTexts.length} texts, ${chars + loreChars} characters, ~$${perLanguageUsd.toFixed(4)}`)
   }
   console.log(`Estimated total: ~$${(perLanguageUsd * languages.length).toFixed(4)} for ${languages.length} language${languages.length === 1 ? '' : 's'}`)
 
@@ -126,20 +143,18 @@ async function main() {
     return
   }
 
-  const requested = texts.length * languages.length
+  const requested = (texts.length + loreTexts.length) * languages.length
   if (requested > options.maxTexts) {
     console.error(`Refusing: ${requested} texts × languages exceeds --max-texts ${options.maxTexts}.`)
     process.exit(2)
   }
 
-  const items = texts.map((text) => ({ text }))
   for (const entry of languages) {
     let done = 0
-    for (let index = 0; index < items.length; index += CHUNK) {
-      const slice = items.slice(index, index + CHUNK)
-      await translateAuthoredItems({ entry, items: slice })
-      done += slice.length
-      console.log(`  ${entry.code}: ${done}/${items.length}`)
+    for (const template of templates) {
+      await translateWorld(template, entry)
+      done++
+      console.log(`  ${entry.code}: ${done}/${templates.length}`)
     }
   }
   console.log('Done.')
