@@ -54,6 +54,7 @@ import {
   type SceneMetadata,
 } from '../worker/lib/metadata-extractor'
 import { AI_MODELS } from '../src/ai/models'
+import { NAME_END, NAME_START } from '../src/utils/name-match'
 
 const FIXTURE_PROSE = 'Mara steps into the hall and sets her wet coat aside.'
 const FIXTURE_STATS = [{ name: 'resolve', min: 0, max: 100, description: 'how steady the protagonist holds' }]
@@ -444,7 +445,7 @@ await check('(m) when no button names the cast, the this-turn deaths filter keep
     for (const reported of subsets) {
       // The processor's this-turn deaths filter, same predicate as (n) pins.
       const kept = filterChoicePairs(f.choices, f.en, (choice, english) =>
-        !reported.some((name) => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+        !reported.some((name) => new RegExp(`${NAME_START}${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${NAME_END}`, 'i')
           .test(`${(english ?? choice).label} ${(english ?? choice).send}`)))
       assert.equal(kept.choices.length, f.choices.length, `skipped the wait, then reported ${reported.join(',')} dropped a button: ${JSON.stringify(f)}`)
     }
@@ -475,7 +476,7 @@ await check('(n) the processor awaits the deaths for the buttons only when a but
   const finishAt = processor.indexOf('const finishChoices = (')
   const finish = processor.slice(finishAt, earlyAt)
   assert.ok(finish.includes('keep(`${(english ?? choice).label} ${(english ?? choice).send}`)'), 'the filter must read the English pair as (l) does')
-  assert.ok(finish.includes("!deltas.some((delta) => new RegExp(`\\\\b${escapeRegExp(delta.name)}\\\\b`, 'i').test(text))"),
+  assert.ok(finish.includes("!deltas.some((delta) => new RegExp(`${NAME_START}${escapeRegExp(delta.name)}${NAME_END}`, 'i').test(text))"),
     'the this-turn filter must match the reported name as (m) does')
 })
 
