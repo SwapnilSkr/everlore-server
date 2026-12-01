@@ -75,6 +75,7 @@ const PURE_AUDITS = [
   'audit:memory-archive-null',
   'audit:mongo-index-partial',
   'audit:prose-format',
+  'audit:world-language',
   // A raw path is allowed for an audit that has no package.json script yet.
   'scripts/world-warm-audit.ts',
   'scripts/player-gender-audit.ts',

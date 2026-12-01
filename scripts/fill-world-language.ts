@@ -1,0 +1,156 @@
+/**
+ * Fill every listed world's authored text in each enabled app language, once.
+ *
+ * Explore and the world page overlay a world's title, description and stat
+ * names from the translation cache (`world_derivations`, the group's authored
+ * keys) and never call a model. This script is what fills that cache: publishing
+ * a world warms it in the background, and this fills the ones already published.
+ *
+ * Dry run by default: prints how many worlds, how many distinct texts per
+ * language, their total characters and an estimated cost. It never calls a
+ * model and never writes. `--write` makes the calls, in slices of 40 texts,
+ * one language at a time, and refuses (exit 2) when a run would exceed
+ * `--max-texts N` (default 4000) distinct texts × languages.
+ *
+ *   bun --no-env-file run scripts/fill-world-language.ts                 # dry run
+ *   bun --no-env-file run scripts/fill-world-language.ts --write --lang pt,es
+ *
+ * Cost assumption, only for the dry-run figure: 1 token ≈ 4 characters, both
+ * directions charged, 2e-6 USD per token (the metadata model's order of
+ * magnitude), input/output weighted at 0.6. The provider's real cost is on the
+ * generation log; this figure is a ceiling, not a bill.
+ */
+import { connectMongo, mongoColl } from '../src/config/mongo'
+import { enabledReplyLanguages } from '../src/utils/reply-language'
+import { translateAuthoredItems } from '../src/services/group-chat/authored-language'
+import { worldDisplayTexts } from '../src/services/world-language.service'
+import type { WorldTemplateDoc } from '../src/models/world-template.model'
+
+const HELP = `Fill every listed world's authored text in each enabled app language.
+
+  --lang pt,es          languages to fill (default: the enabled REPLY_LANGUAGES)
+  --write               make the calls and store them (default: dry run)
+  --max-texts N         refuse a --write above N distinct texts x languages (default 4000)
+  --limit-templates N   read at most N listed worlds
+  --help                this text; needs no database`
+
+const DEFAULT_MAX_TEXTS = 4000
+const CHUNK = 40
+const USD_PER_CHAR_LANGUAGE = (1 / 4) * 2 * 1e-6 * 0.6
+
+interface Options {
+  langs: string[] | null
+  write: boolean
+  maxTexts: number
+  limitTemplates?: number
+  help: boolean
+}
+
+function positiveInteger(raw: string, flag: string): number {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value <= 0) throw new Error(`${flag} needs a positive integer`)
+  return value
+}
+
+function parseOptions(argv: string[]): Options {
+  const options: Options = { langs: null, write: false, maxTexts: DEFAULT_MAX_TEXTS, help: false }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--help' || arg === '-h') options.help = true
+    else if (arg === '--write') options.write = true
+    else if (arg === '--max-texts') options.maxTexts = positiveInteger(argv[++i], '--max-texts')
+    else if (arg === '--limit-templates') options.limitTemplates = positiveInteger(argv[++i], '--limit-templates')
+    else if (arg === '--lang') {
+      const langs = String(argv[++i] ?? '').split(',').map((code) => code.trim().toLowerCase()).filter(Boolean)
+      if (!langs.length) throw new Error('--lang needs at least one code')
+      options.langs = langs
+    } else throw new Error(`Unknown option: ${arg}`)
+  }
+  return options
+}
+
+/** The distinct texts a page of worlds shows, in payload order. */
+function distinctTexts(templates: Partial<WorldTemplateDoc>[]): string[] {
+  const seen = new Set<string>()
+  const texts: string[] = []
+  for (const template of templates) {
+    for (const text of worldDisplayTexts(template)) {
+      if (seen.has(text)) continue
+      seen.add(text)
+      texts.push(text)
+    }
+  }
+  return texts
+}
+
+async function main() {
+  const options = parseOptions(Bun.argv.slice(2))
+  if (options.help) {
+    console.log(HELP)
+    return
+  }
+
+  const enabled = enabledReplyLanguages()
+  const wanted = options.langs ?? enabled.map((entry) => entry.code)
+  const entries = wanted.map((code) => enabled.find((entry) => entry.code === code))
+  const unknown = wanted.filter((code, index) => !entries[index])
+  if (unknown.length) {
+    throw new Error(`Not an enabled language: ${unknown.join(', ')} (enabled: ${enabled.map((entry) => entry.code).join(', ') || 'none'})`)
+  }
+  const languages = entries.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+  if (!languages.length) {
+    console.log('No app language is enabled (REPLY_LANGUAGES is empty). Nothing to fill.')
+    return
+  }
+
+  await connectMongo()
+  const cursor = mongoColl.worldTemplates().find(
+    { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' } },
+    { projection: { title: 1, description: 1, base_stats_template: 1, kind: 1 } },
+  )
+  if (options.limitTemplates) cursor.limit(options.limitTemplates)
+  const templates = await cursor.toArray()
+  const texts = distinctTexts(templates)
+  const chars = texts.reduce((sum, text) => sum + text.length, 0)
+  const perLanguageUsd = chars * USD_PER_CHAR_LANGUAGE
+
+  console.log(`Listed worlds: ${templates.length}`)
+  console.log(`Distinct texts: ${texts.length} (${chars} characters)`)
+  for (const entry of languages) {
+    console.log(`  ${entry.code}: ${texts.length} texts, ${chars} characters, ~$${perLanguageUsd.toFixed(4)}`)
+  }
+  console.log(`Estimated total: ~$${(perLanguageUsd * languages.length).toFixed(4)} for ${languages.length} language${languages.length === 1 ? '' : 's'}`)
+
+  if (!options.write) {
+    console.log('Dry run. Re-run with --write to fill the cache.')
+    return
+  }
+
+  const requested = texts.length * languages.length
+  if (requested > options.maxTexts) {
+    console.error(`Refusing: ${requested} texts × languages exceeds --max-texts ${options.maxTexts}.`)
+    process.exit(2)
+  }
+
+  const items = texts.map((text) => ({ text }))
+  for (const entry of languages) {
+    let done = 0
+    for (let index = 0; index < items.length; index += CHUNK) {
+      const slice = items.slice(index, index + CHUNK)
+      await translateAuthoredItems({ entry, items: slice })
+      done += slice.length
+      console.log(`  ${entry.code}: ${done}/${items.length}`)
+    }
+  }
+  console.log('Done.')
+}
+
+if (import.meta.main) {
+  try {
+    await main()
+    process.exit(0)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  }
+}

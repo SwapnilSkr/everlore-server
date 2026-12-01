@@ -14,6 +14,8 @@ import { canForge } from '../utils/can-forge'
 import { isWorldListed } from '../utils/world-review'
 import { canReadTemplateAuthoring } from '../utils/template-public-projection'
 import { publicGroupTemplate } from '../services/group-chat/public'
+import { appLanguageEntry, localizeWorldTemplates, warmWorldLanguage } from '../services/world-language.service'
+import { enabledReplyLanguages } from '../utils/reply-language'
 import type { Genre } from '../utils/genre'
 
 type CreateBody = Static<typeof CreateTemplateBody>
@@ -24,6 +26,7 @@ export const templateController = {
   listPublished: async ({
     query,
     user,
+    headers,
   }: {
     query: {
       page?: number
@@ -35,6 +38,7 @@ export const templateController = {
       sort?: 'foryou' | 'new'
     }
     user: AuthUser | null
+    headers: Record<string, string | undefined>
   }) => {
     const result = await templateService.listPublished(
       Number(query.page) || 1,
@@ -48,7 +52,9 @@ export const templateController = {
         sort: query.sort,
       },
     )
-    return { ...result, templates: result.templates.map(publicGroupTemplate) }
+    const templates = result.templates.map(publicGroupTemplate)
+    const entry = appLanguageEntry(headers?.['x-app-language'])
+    return { ...result, templates: entry ? await localizeWorldTemplates(templates, { entry, requesterId: user?.id }) : templates }
   },
 
   listGenres: async ({ user }: { user: AuthUser | null }) => {
@@ -58,9 +64,11 @@ export const templateController = {
   getById: async ({
     params,
     user,
+    headers,
   }: {
     params: { id: string }
     user: AuthUser | null
+    headers: Record<string, string | undefined>
   }) => {
     const template = await templateService.getById(params.id)
     if (!template) throw new HttpError(404, 'That world could not be found.')
@@ -73,7 +81,13 @@ export const templateController = {
       throw new HttpError(404, 'That world could not be found.')
     }
 
-    return template.kind !== 'group' && canReadTemplateAuthoring(template, user) ? template : publicGroupTemplate(template)
+    const entry = appLanguageEntry(headers?.['x-app-language'])
+    if (template.kind !== 'group' && canReadTemplateAuthoring(template, user)) {
+      // The authoring read only gains stat names; its own text goes back to the edit form.
+      return entry ? (await localizeWorldTemplates([template], { entry, requesterId: user?.id, statsOnly: true }))[0] : template
+    }
+    const shown = publicGroupTemplate(template)
+    return entry ? (await localizeWorldTemplates([shown], { entry, requesterId: user?.id }))[0] : shown
   },
 
   // A group's owner reads it back with every field the edit form needs. An
@@ -362,7 +376,10 @@ export const templateController = {
   publish: async ({ user, params, body }: { user: AuthUser | null; params: { id: string }; body?: { visibility?: 'private' | 'public' } | null }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     await requireIdentity(user.id)
-    return templateService.publish(params.id, user.id, body?.visibility)
+    const published = await templateService.publish(params.id, user.id, body?.visibility)
+    const stored = await templateService.getById(params.id)
+    if (stored && stored.kind !== 'group') warmWorldLanguage(stored, enabledReplyLanguages())
+    return published
   },
 
   listMine: async ({
