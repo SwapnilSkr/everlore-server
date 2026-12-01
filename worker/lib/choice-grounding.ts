@@ -1,3 +1,5 @@
+import { NAME_START } from '../../src/utils/name-match'
+
 /**
  * Deterministic grounding for tap-to-play CHOICES.
  *
@@ -211,7 +213,7 @@ function playerAnchoredKinGroups(
     if (!opts?.isSentient && new RegExp(`\\bmy\\s+${descriptors}${term}s?\\b`, 'i').test(text)) groups.add(group)
     for (const anchor of anchors) {
       const escaped = escapeRegExp(anchor)
-      if (new RegExp(`\\b${escaped}(?:'s|’s)\\s+${term}s?\\b`, 'i').test(text)) {
+      if (new RegExp(`${NAME_START}${escaped}(?:'s|’s)\\s+${term}s?\\b`, 'i').test(text)) {
         groups.add(group)
       }
     }

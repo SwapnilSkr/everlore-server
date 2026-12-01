@@ -29,6 +29,7 @@ import {
 } from '../../src/utils/location-identity'
 import { playerTextMarksIntent, playerTextSituatesViewpoint } from './location-citation'
 import { extractExplicitPhysicalDestination } from './movement-signal'
+import { NAME_END, NAME_START } from '../../src/utils/name-match'
 
 export interface KnownPlaceRef {
   name: string
@@ -269,7 +270,7 @@ function personMentioned(text: string, person: PersonPlaceRef): boolean {
     if (name.length < 2) continue
     if (hay.includes(name.toLocaleLowerCase())) return true
     const first = name.split(/\s+/)[0]
-    if (first && first.length >= 3 && new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(hay)) {
+    if (first && first.length >= 3 && new RegExp(`${NAME_START}${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${NAME_END}`, 'i').test(hay)) {
       return true
     }
   }

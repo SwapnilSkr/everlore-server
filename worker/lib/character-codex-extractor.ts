@@ -7,6 +7,7 @@ import type { CharacterIdentityKind, RelationshipMeterKey } from '../../src/mode
 import { classifyPresenceCodexGaps, isActionableMention } from './presence-gap-detector'
 import { hasAttributedSelfName, hasAttributedSpeech, hasNameLedPredicate } from './speaker-evidence'
 import { isAbstractNonPersonTerm, isLabelLike } from '../../src/utils/person-identity'
+import { NAME_END } from '../../src/utils/name-match'
 import {
   relationshipEvidenceBindsToCharacter,
   relationshipInitializationFromEvidence,
@@ -82,7 +83,7 @@ export function isDirectSelfIntroduction(
   if (!candidate || candidate.length < 3 || knownCards.some((known) => normForMatch(known) === normForMatch(candidate))) return false
   const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
   const explicit = new RegExp(
-    `(?:^|["“][^"”]{0,220}|[.!?]\\s*)(?:I\\s+am|I['’]m|my\\s+name\\s+is|you\\s+may\\s+call\\s+me)\\s+${escaped}(?=\\b|[,.;!?”])`,
+    `(?:^|["“][^"”]{0,220}|[.!?]\\s*)(?:I\\s+am|I['’]m|my\\s+name\\s+is|you\\s+may\\s+call\\s+me)\\s+${escaped}(?=${NAME_END}|[,.;!?”])`,
     'i',
   ).test(String(prose || ''))
   if (explicit) return true
@@ -136,7 +137,7 @@ function isDirectlyNamedInProse(name: string, prose: string): boolean {
   if (!candidate || candidate.length < 2) return false
   const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
   return new RegExp(
-    `(?:["“]|\\b(?:named|called)\\s+)${escaped}(?=\\s*[,!?."”]|\\b)`,
+    `(?:["“]|\\b(?:named|called)\\s+)${escaped}(?=\\s*[,!?."”]|${NAME_END})`,
     'i',
   ).test(String(prose || ''))
 }
@@ -420,7 +421,7 @@ export function namePromotionEvidence(
   const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
   const text = String(prose || '')
   // "a rider named Aldric" / "the man they called Aldric"
-  if (new RegExp(`\\b(?:named|called)\\s+${escaped}\\b`, 'i').test(text)) return 'named_in_prose'
+  if (new RegExp(`\\b(?:named|called)\\s+${escaped}${NAME_END}`, 'i').test(text)) return 'named_in_prose'
   // A VOCATIVE: the name stands alone as the thing being said — it must be
   // followed by punctuation, not by more of a phrase. This is the whole
   // difference between «"Aldric, hold there."» and «"Blackstone Keep is yours"»,

@@ -1,4 +1,5 @@
 import { comparable, hasExactEvidence, DETERMINER } from './scene-endpoint-adjudicator'
+import { NAME_END, NAME_START } from '../../src/utils/name-match'
 import type { CitationCheck } from '../../src/models/extractor-raw.model'
 
 /**
@@ -115,12 +116,12 @@ export function excerptNamesPlace(place: string, evidence: string): boolean {
   if (!hay) return false
   const name = placeCore(place)
   if (!name) return false
-  if (name.length >= 2 && new RegExp(`\\b${escapeRe(name)}\\b`).test(hay)) return true
+  if (name.length >= 2 && new RegExp(`${NAME_START}${escapeRe(name)}${NAME_END}`).test(hay)) return true
   const parts = name.split(/\s+/).filter((part) => part.length >= 3 && !DETERMINER.has(part))
   // Every distinctive word must appear: "root cellars" must not be proved by
   // "the cellars of another house" — but "Night Garden" may be cited as
   // "the night garden was empty".
-  return parts.length > 0 && parts.every((part) => new RegExp(`\\b${escapeRe(part)}\\b`).test(hay))
+  return parts.length > 0 && parts.every((part) => new RegExp(`${NAME_START}${escapeRe(part)}${NAME_END}`).test(hay))
 }
 
 /** Index of the first token of the place mention inside a token list. */

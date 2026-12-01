@@ -1,6 +1,7 @@
 import { callLLM, AI_MODELS } from '../../src/ai'
 import { env } from '../../src/config/env'
 import { replyLanguageWriteStyle } from '../../src/utils/reply-language'
+import { NAME_END, NAME_START } from '../../src/utils/name-match'
 import type { ChoiceEnglish } from '../../src/utils/witness'
 import type { EffectivePlayerGender } from '../../src/models/player-gender'
 import { enforceSchema, untranslatedChoices, type GenerationOutput, type SchemaOptions } from './structured-output'
@@ -977,7 +978,7 @@ export function choicesNameAnyone<T extends { label?: string; send?: string }>(
   names: readonly string[],
 ): boolean {
   const escaped = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const patterns = names.filter(Boolean).map((name) => new RegExp(`\\b${escaped(name)}\\b`, 'i'))
+  const patterns = names.filter(Boolean).map((name) => new RegExp(`${NAME_START}${escaped(name)}${NAME_END}`, 'i'))
   if (!patterns.length) return false
   return choices.some((choice, index) => {
     const pair = choicesEn?.[index] ?? choice

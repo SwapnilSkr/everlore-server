@@ -26,6 +26,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { escapeRegExp, nameRegex } from '../src/utils/name-match'
 import { validateProseHygiene } from '../src/utils/prose-hygiene'
+import { excerptNamesPlace } from '../worker/lib/location-citation'
+import { choicesNameAnyone } from '../worker/lib/metadata-extractor'
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 
@@ -162,6 +164,63 @@ check('(e) an ASCII name still counts the same through prose hygiene', () => {
   assert.equal(repeated!.detail, 'John: 3')
 })
 
+// ── (f) the place-citation check (location-citation.ts) ─────────────────────
+check('(f) a place is cited by its accented name and by a distinctive word', () => {
+  assert.equal(excerptNamesPlace('Café Lumière', 'they met at the café lumière at dusk'), true)
+  assert.equal(excerptNamesPlace('Mercado Central', 'el mercado central estaba lleno'), true)
+  assert.equal(excerptNamesPlace('Ana', 'Anabel waited'), false)
+  // These two fail on the old `\b`: a name ending in an accent, and a prefix
+  // cut before one.
+  assert.equal(excerptNamesPlace('Café', 'they met at the café at dusk'), true)
+  assert.equal(excerptNamesPlace('Lumi', 'the lumière glowed'), false)
+})
+
+// ── (g) the deaths-wait choice check (metadata-extractor.ts) ────────────────
+check('(g) a choice names a person whole, accented or not', () => {
+  assert.equal(choicesNameAnyone([{ label: 'Ask José about the map' }], undefined, ['José']), true)
+  assert.equal(choicesNameAnyone([{ label: 'Ask Joséphine' }], undefined, ['José']), false)
+  assert.equal(choicesNameAnyone([{ label: 'Ask John' }], undefined, ['John']), true)
+  assert.equal(choicesNameAnyone([{ label: 'Ask Johnson' }], undefined, ['John']), false)
+})
+
+// ── (h) no worker name pattern is still drawn with ASCII `\b` ───────────────
+const NAME_MATCH_FILES = [
+  'worker/lib/presence-gap-detector.ts',
+  'worker/lib/character-codex-extractor.ts',
+  'worker/lib/canon-revision-detector.ts',
+  'worker/lib/entity-adjudicator.ts',
+  'worker/lib/travel-intent.ts',
+  'worker/lib/metadata-extractor.ts',
+  'worker/lib/choice-grounding.ts',
+  'worker/lib/location-citation.ts',
+]
+
+const LEGACY_NAME_PREFIXES = [
+  '\\\\b${n}',
+  '\\\\b${escaped}',
+  '\\\\b${escapeRe(display)}',
+  '\\\\b${escapeRe(c.display)}',
+  '\\\\b${escapeRegex(referent)}',
+  '\\\\b${escapeRe(name)}',
+  '\\\\b${escapeRe(part)}',
+  '\\\\b${escaped(name)}',
+  '\\\\b${first.',
+]
+
+function legacyNamePrefixesIn(source: string): string[] {
+  return LEGACY_NAME_PREFIXES.filter((prefix) => source.includes(prefix))
+}
+
+check('(h) every worker name pattern uses the Unicode boundary', () => {
+  const offenders: string[] = []
+  for (const file of NAME_MATCH_FILES) {
+    for (const prefix of legacyNamePrefixesIn(readFileSync(join(root, file), 'utf8'))) {
+      offenders.push(`${file}: ${prefix}`)
+    }
+  }
+  assert.deepEqual(offenders, [], `legacy \\b name prefixes remain: ${offenders.join(', ')}`)
+})
+
 // ── bites: each mutation must be rejected ───────────────────────────────────
 function replaceOnce(source: string, from: string, to: string, label: string): string {
   const parts = source.split(from)
@@ -228,6 +287,21 @@ async function runBites(): Promise<void> {
         false,
         'the (d) check survived a call site reverted to \\b',
       )
+    })
+    // Bite 4: put one migrated worker name pattern back on `\b`.
+    check('bite: a worker name pattern back on \\b is caught by (h)', () => {
+      const presenceSource = readFileSync(join(root, 'worker/lib/presence-gap-detector.ts'), 'utf8')
+      const legacyName = replaceOnce(
+        presenceSource,
+        '${NAME_START}${n},\\\\s+',
+        '\\\\b${n},\\\\s+',
+        'one migrated worker name pattern',
+      )
+      assert.ok(
+        legacyNamePrefixesIn(legacyName).length > 0,
+        '(h) survived a name pattern reverted to \\b',
+      )
+      console.log('BITE ok: a presence-gap name pattern back on \\b is caught by (h)')
     })
   } finally {
     rmSync(mutantDir, { recursive: true, force: true })

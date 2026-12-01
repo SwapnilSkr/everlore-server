@@ -1,5 +1,6 @@
 import { callLLM, AI_MODELS } from '../../src/ai'
 import { normalizeEntityName } from '../../src/services/entity-graph.service'
+import { NAME_END, NAME_START } from '../../src/utils/name-match'
 import { classifyPresenceCodexGaps, isActionableMention, type MentionCandidate } from './presence-gap-detector'
 
 export type EntityVerdict = 'person' | 'not_person' | 'uncertain'
@@ -28,7 +29,7 @@ function snippetsFor(candidate: string, prose: string): string[] {
     .split(/(?<=[.!?])\s+/)
     .map((sentence) => compact(sentence, 360))
     .filter(Boolean)
-  const re = new RegExp(`\\b${candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+  const re = new RegExp(`${NAME_START}${candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${NAME_END}`, 'i')
   return sentences.filter((sentence) => re.test(sentence)).slice(0, 2)
 }
 

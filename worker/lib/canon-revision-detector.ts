@@ -1,3 +1,5 @@
+import { NAME_START } from '../../src/utils/name-match'
+
 /**
  * Conservative, narrator-only detector for canon-review candidates.
  *
@@ -87,7 +89,7 @@ export function detectCanonRevisionCandidates(
     for (const referent of [card.canonical_name, ...(card.aliases || [])]) {
       if (!referent || referent.length < 3) continue
       const re = new RegExp(
-        `\\b${escapeRegex(referent)}(?:'s|’s)\\s+(?:real\\s+)?name\\s+(?:was|is)\\s+(${PROPER_NAME})\\b`,
+        `${NAME_START}${escapeRegex(referent)}(?:'s|’s)\\s+(?:real\\s+)?name\\s+(?:was|is)\\s+(${PROPER_NAME})\\b`,
         'g',
       )
       let match: RegExpExecArray | null
@@ -137,7 +139,7 @@ export function detectCanonRevisionCandidates(
     for (const referent of [card.canonical_name, ...(card.aliases || [])]) {
       if (!referent || referent.length < 3) continue
       const re = new RegExp(
-        `\\b${escapeRegex(referent)}\\s+(?:was|is)\\s+(?:(?:never\\s+)?not\\s+(?:really\\s+|actually\\s+|truly\\s+)?your|never\\s+(?:really\\s+|actually\\s+|truly\\s+)?your)\\s+(?:real\\s+|true\\s+|biological\\s+|blood\\s+)?(${rel})\\b`,
+        `${NAME_START}${escapeRegex(referent)}\\s+(?:was|is)\\s+(?:(?:never\\s+)?not\\s+(?:really\\s+|actually\\s+|truly\\s+)?your|never\\s+(?:really\\s+|actually\\s+|truly\\s+)?your)\\s+(?:real\\s+|true\\s+|biological\\s+|blood\\s+)?(${rel})\\b`,
         'gi',
       )
       let match: RegExpExecArray | null

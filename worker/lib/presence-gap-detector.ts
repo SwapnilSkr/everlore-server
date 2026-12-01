@@ -1,3 +1,4 @@
+import { NAME_END, NAME_START } from '../../src/utils/name-match'
 import { hasAttributedSpeech, hasNameLedPredicate } from './speaker-evidence'
 /**
  * Shared WITNESS -> ENTITY-STUB gap detector.
@@ -296,7 +297,7 @@ function escapeRe(s: string): string {
  * capitalized adverb to a tracked person — without a stop-word denylist.
  */
 function appearsMidSentence(display: string, prose: string): boolean {
-  return new RegExp(`[a-z0-9,]\\s+${escapeRe(display)}\\b`).test(prose)
+  return new RegExp(`[a-z0-9,]\\s+${escapeRe(display)}${NAME_END}`).test(prose)
 }
 
 /**
@@ -309,7 +310,7 @@ function appearsMidSentence(display: string, prose: string): boolean {
 function appearsAsDefiniteLocation(display: string, prose: string): boolean {
   const n = escapeRe(display)
   return new RegExp(
-    `\\b(?:at|in|inside|within|near|by|beside|outside|around|toward|towards|from|to|into|through|across)\\s+the\\s+${n}\\b`,
+    `\\b(?:at|in|inside|within|near|by|beside|outside|around|toward|towards|from|to|into|through|across)\\s+the\\s+${n}${NAME_END}`,
     'i',
   ).test(prose)
 }
@@ -359,32 +360,32 @@ export function hasSceneParticipationGrammar(
 
 function tierFor(display: string, prose: string): { tier: MentionTier; evidence: string; count: number } {
   const n = escapeRe(display)
-  const count = (prose.match(new RegExp(`\\b${n}\\b`, 'g')) || []).length
+  const count = (prose.match(new RegExp(`${NAME_START}${n}${NAME_END}`, 'g')) || []).length
   if (hasAttributedSpeech(display, prose)) {
     return { tier: 'confirmed', evidence: 'dialogue attribution', count }
   }
-  if (new RegExp(`\\b${n}\\s+(?:${ACTION_VERBS})\\b`, 'i').test(prose.replace(/[“"]([^”"]{0,600})[”"]/g, ' '))) {
+  if (new RegExp(`${NAME_START}${n}\\s+(?:${ACTION_VERBS})\\b`, 'i').test(prose.replace(/[“"]([^”"]{0,600})[”"]/g, ' '))) {
     return { tier: 'confirmed', evidence: 'action in scene', count }
   }
   // "Nora's jaw tightened" / "Mara's smile faded" is direct evidence of a
   // person physically in the scene, without confusing civic personification
   // such as "Milan's predawn chill" for a participant.
-  if (new RegExp(`\\b${n}(?:'s|\\u2019s)\\s+(?:${PERSON_POSSESSIONS})\\b`, 'i').test(prose)) {
+  if (new RegExp(`${NAME_START}${n}(?:'s|\\u2019s)\\s+(?:${PERSON_POSSESSIONS})\\b`, 'i').test(prose)) {
     return { tier: 'confirmed', evidence: 'person possessive', count }
   }
-  if (new RegExp(`\\b${n}(?:'s|\\u2019s)\\s+\\w+\\s+(?:${POSSESSED_THING_ACTS_VERBS})\\b`, 'i').test(prose)) {
+  if (new RegExp(`${NAME_START}${n}(?:'s|\\u2019s)\\s+\\w+\\s+(?:${POSSESSED_THING_ACTS_VERBS})\\b`, 'i').test(prose)) {
     return { tier: 'confirmed', evidence: 'possession in motion', count }
   }
   // appositive: "Mara, my sister" / "Mara, the captain" → introduced present.
-  if (new RegExp(`\\b${n},\\s+(?:my|his|her|their|the|a|an)\\s+\\w+`, 'i').test(prose)) {
+  if (new RegExp(`${NAME_START}${n},\\s+(?:my|his|her|their|the|a|an)\\s+\\w+`, 'i').test(prose)) {
     return { tier: 'confirmed', evidence: 'appositive', count }
   }
   // title-name: "Captain Rhea" / "King Orlan".
-  if (new RegExp(`\\b(?:${TITLE_WORDS})\\s+${n}\\b`, 'i').test(prose)) {
+  if (new RegExp(`\\b(?:${TITLE_WORDS})\\s+${n}${NAME_END}`, 'i').test(prose)) {
     return { tier: 'confirmed', evidence: 'title-name', count }
   }
   // possessive kinship before the name: "my sister Mara".
-  if (new RegExp(`\\b(?:my|his|her|their)\\s+\\w+\\s+${n}\\b`, 'i').test(prose)) {
+  if (new RegExp(`\\b(?:my|his|her|their)\\s+\\w+\\s+${n}${NAME_END}`, 'i').test(prose)) {
     return { tier: 'confirmed', evidence: 'possessive kinship', count }
   }
   // An arbitrary predicate proves a person-shaped subject, not that its action
@@ -412,7 +413,7 @@ export function classifyPresenceCodexGaps(prose: string, tracked: TrackedNames):
       // Drop a bare title word ("Captain") when it directly precedes a name in the
       // prose ("Captain Voss") — the name candidate already captures that person.
       if (!TITLE_SET.has(c.display.toLowerCase())) return true
-      return !new RegExp(`\\b${escapeRe(c.display)}\\s+[A-Z][a-z]`).test(text)
+      return !new RegExp(`${NAME_START}${escapeRe(c.display)}\\s+[A-Z][a-z]`).test(text)
     })
     .map((c) => {
       let { tier, evidence, count } = tierFor(c.display, text)
