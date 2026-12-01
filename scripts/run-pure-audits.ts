@@ -78,6 +78,7 @@ const PURE_AUDITS = [
   // A raw path is allowed for an audit that has no package.json script yet.
   'scripts/world-warm-audit.ts',
   'scripts/player-gender-audit.ts',
+  'scripts/name-match-audit.ts',
 ] as const
 
 const { scripts } = await Bun.file(new URL('../package.json', import.meta.url)).json() as { scripts: Record<string, string> }
