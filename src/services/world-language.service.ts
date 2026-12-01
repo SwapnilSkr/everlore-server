@@ -42,6 +42,8 @@ interface WorldOverlay {
   title?: string
   description?: string
   global_lore?: string
+  opening_line?: string
+  scene_tags?: string[]
   base_stats_template?: Record<string, StatDefinitionDoc>
   stat_labels?: Record<string, string>
   display_language?: string
@@ -62,8 +64,9 @@ export function appLanguageEntry(
 
 /**
  * Every text a world shows in a language, in payload order: its title, its
- * description, then each stat's key (the name) and its description. The stat
- * keys are translated as labels only — the engine keeps reading the keys.
+ * description, each stat's key (the name) and its description, then each scene
+ * tag. The stat keys are translated as labels only — the engine keeps reading
+ * the keys.
  */
 export function worldDisplayTexts(t: Partial<WorldTemplateDoc>): string[] {
   const texts: string[] = []
@@ -76,6 +79,7 @@ export function worldDisplayTexts(t: Partial<WorldTemplateDoc>): string[] {
     add(key)
     add(def?.description)
   }
+  for (const tag of Array.isArray(t.scene_tags) ? t.scene_tags : []) add(tag)
   return texts
 }
 
@@ -84,9 +88,18 @@ export const WORLD_TEXT_DEPS = { chunkSize: 4, maxTokens: 6000, budgetMs: 60_000
 /** A world's lore is one long text: alone it gets the largest cap and budget. */
 export const WORLD_LORE_DEPS = { chunkSize: 1, maxTokens: 8000, budgetMs: 90_000, splitOnFailure: false } as const
 
-/** The long text a world's page shows: its lore, when it has one. */
+/**
+ * The long texts a world's page shows: its lore, then its opening, each only
+ * when it has one. Chunk 1 keeps each on its own call.
+ */
 export function worldLongTexts(t: Partial<WorldTemplateDoc>): string[] {
-  return typeof t.global_lore === 'string' && t.global_lore.trim() ? [t.global_lore] : []
+  const texts: string[] = []
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && value.trim()) texts.push(value)
+  }
+  add(t.global_lore)
+  add(t.opening_line)
+  return texts
 }
 
 export interface WorldLanguageDeps {
@@ -138,6 +151,8 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
         if (typeof template.title === 'string') next.title = shown(template.title)
         if (typeof template.description === 'string') next.description = shown(template.description)
         if (typeof template.global_lore === 'string') next.global_lore = shown(template.global_lore)
+        if (typeof template.opening_line === 'string') next.opening_line = shown(template.opening_line)
+        if (Array.isArray(template.scene_tags)) next.scene_tags = template.scene_tags.map((tag) => typeof tag === 'string' ? shown(tag) : tag)
         const stats: Record<string, StatDefinitionDoc> = {}
         for (const [key, def] of Object.entries(template.base_stats_template ?? {})) {
           stats[key] = typeof def.description === 'string' ? { ...def, description: shown(def.description) } : def

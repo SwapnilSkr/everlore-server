@@ -120,7 +120,7 @@ async function main() {
   await connectMongo()
   const cursor = mongoColl.worldTemplates().find(
     { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' } },
-    { projection: { title: 1, description: 1, global_lore: 1, base_stats_template: 1, kind: 1 } },
+    { projection: { title: 1, description: 1, global_lore: 1, scene_tags: 1, opening_line: 1, base_stats_template: 1, kind: 1 } },
   )
   if (options.limitTemplates) cursor.limit(options.limitTemplates)
   const templates = await cursor.toArray()
@@ -132,7 +132,7 @@ async function main() {
 
   console.log(`Listed worlds: ${templates.length}`)
   console.log(`Distinct texts: ${texts.length} (${chars} characters)`)
-  console.log(`Lore texts: ${loreTexts.length} (${loreChars} characters)`)
+  console.log(`Long texts (lore, openings): ${loreTexts.length} (${loreChars} characters)`)
   for (const entry of languages) {
     console.log(`  ${entry.code}: ${texts.length + loreTexts.length} texts, ${chars + loreChars} characters, ~$${perLanguageUsd.toFixed(4)}`)
   }

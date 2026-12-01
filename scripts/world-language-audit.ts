@@ -138,6 +138,33 @@ function ptMap(): Map<string, string> {
   return map
 }
 
+/** A world with the two fields the scene tags and the opening add to a page. */
+function taggedWorld(params: { id: string; creator?: ObjectId; title?: string; description?: string }): Partial<WorldTemplateDoc> {
+  const fixture = world({
+    id: params.id,
+    creator: params.creator,
+    title: params.title ?? 'The Tagged Coast',
+    description: params.description ?? 'A coast with two moods.',
+  })
+  fixture.scene_tags = ['Retired hero', 'Comedy']
+  fixture.opening_line = 'What awaits is a lamp on the water.'
+  fixture.global_lore = 'Long lore about the tagged coast.'
+  return fixture
+}
+
+/** One pt rendering per authored text of a tagged world. */
+function taggedPtMap(): Map<string, string> {
+  const map = ptMap()
+  const add = (text: string, rendered: string) => map.set(cacheInput(entry('pt'), text), rendered)
+  add('The Tagged Coast', 'A Costa Marcada')
+  add('A coast with two moods.', 'Uma costa com dois humores.')
+  add('Retired hero', 'Herói aposentado')
+  add('Comedy', 'Comédia')
+  add('Long lore about the tagged coast.', 'Longa lore sobre a costa marcada.')
+  add('What awaits is a lamp on the water.', 'O que aguarda é uma lâmpada na água.')
+  return map
+}
+
 // ── (a) the app's language comes from one header ────────────────────────────
 check('(a) only an enabled code in the header means a language', () => {
   for (const value of [undefined, '', 'en', 'fr', 'de', 7, null, {}]) {
@@ -377,6 +404,61 @@ check('(k) global_lore is overlaid for a listed world and never for stats-only',
   assert.deepEqual(worldLongTexts({ global_lore: 'Lore' }), ['Lore'])
 })
 
+// ── (p) the scene tags and the opening join the page's texts ───────────────
+check('(p) the page texts carry every scene tag after the stats; the long texts are lore then opening', () => {
+  assert.deepEqual(worldDisplayTexts(taggedWorld({ id: '000000000000000000000021' })), [
+    'The Tagged Coast',
+    'A coast with two moods.',
+    'health', 'Vitality', 'resolve', 'Willpower',
+    'Retired hero', 'Comedy',
+  ])
+  assert.deepEqual(worldDisplayTexts({ title: 'No tags', scene_tags: [] }), ['No tags'])
+  assert.deepEqual(worldDisplayTexts({ title: 'Bad tags', scene_tags: 'not an array' as unknown as string[] }), ['Bad tags'])
+
+  assert.deepEqual(worldLongTexts({ global_lore: 'Lore', opening_line: 'Opening' }), ['Lore', 'Opening'])
+  assert.deepEqual(worldLongTexts({ opening_line: 'Only an opening' }), ['Only an opening'])
+  assert.deepEqual(worldLongTexts({ global_lore: 'Lore' }), ['Lore'])
+  assert.deepEqual(worldLongTexts({ global_lore: '  ', opening_line: '   ' }), [], 'blank long texts are skipped')
+  assert.deepEqual(worldLongTexts({ opening_line: 7 as unknown as string }), [], 'a non-string long text is skipped')
+})
+
+// ── (q) the page shows the tags and the opening in the app's language ──────
+check("(q) pt overlays scene_tags and opening_line, keeps order, and never touches the creator's or a stats-only read", async () => {
+  const tagged = taggedWorld({ id: '000000000000000000000022' })
+  const { deps, reads } = mapCache(taggedPtMap())
+  const [shown] = await localizeWorldTemplates([tagged], { entry: entry('pt'), requesterId: null }, deps)
+  assert.notEqual(shown, tagged)
+  assert.deepEqual(shown.scene_tags, ['Herói aposentado', 'Comédia'], 'each tag is translated, in order')
+  assert.equal(shown.opening_line, 'O que aguarda é uma lâmpada na água.')
+  assert.equal(shown.display_language, 'pt')
+  assert.ok(reads[0].includes('Retired hero') && reads[0].includes('What awaits is a lamp on the water.'), 'the page read carries both fields')
+  assert.deepEqual(tagged.scene_tags, ['Retired hero', 'Comedy'], 'the stored world must not be mutated')
+
+  const { deps: statsDeps } = mapCache(taggedPtMap())
+  const [authoring] = await localizeWorldTemplates([tagged], { entry: entry('pt'), requesterId: null, statsOnly: true }, statsDeps)
+  assert.equal(authoring.scene_tags, tagged.scene_tags, 'stats-only keeps the tags array as written')
+  assert.equal(authoring.opening_line, tagged.opening_line, 'stats-only keeps the opening as written')
+
+  const mine = taggedWorld({ id: '000000000000000000000023', creator: creatorA, title: 'My Own Tags', description: 'Written by me.' })
+  const map = taggedPtMap()
+  map.set(cacheInput(entry('pt'), 'My Own Tags'), 'A Minha Marca')
+  map.set(cacheInput(entry('pt'), 'Written by me.'), 'Escrito por mim.')
+  const { deps: ownDeps } = mapCache(map)
+  // The other world primes the same tag text, so a leak past the guard would show.
+  const [shownMine] = await localizeWorldTemplates([mine, tagged], { entry: entry('pt'), requesterId: creatorA.toHexString() }, ownDeps)
+  assert.equal(shownMine.title, 'My Own Tags', "the creator's own title must stay as written")
+  assert.equal(shownMine.scene_tags, mine.scene_tags, "the creator's tags array stays as written")
+  assert.equal(shownMine.opening_line, mine.opening_line, "the creator's opening stays as written")
+})
+
+// ── (r) an all-miss page with tags and an opening is the SAME object ────────
+check('(r) a pt page with nothing cached returns the SAME object for a world with tags and an opening', async () => {
+  const tagged = taggedWorld({ id: '000000000000000000000024' })
+  const { deps } = mapCache(new Map())
+  const [shown] = await localizeWorldTemplates([tagged], { entry: entry('pt'), requesterId: null }, deps)
+  assert.equal(shown, tagged, 'an untranslated world with tags and an opening must keep its own object')
+})
+
 // ── (l) the search row is written only when the shown text changed ─────────
 check('(l) storeWorldSearchText writes a changed row, skips English, keys on id:lang', async () => {
   const targetId = new ObjectId('000000000000000000000009')
@@ -530,6 +612,19 @@ async function biteCopiesUnchanged(source: string): Promise<boolean> {
   return shown !== alpha
 }
 
+/** True when the creator's own tags come back translated, which is the leak. */
+async function biteTranslatesOwnTags(source: string): Promise<boolean> {
+  const { localizeWorldTemplates: localize } = await mutatedService(source)
+  const mine = taggedWorld({ id: '000000000000000000000025', creator: creatorA, title: 'My Own Tags', description: 'Written by me.' })
+  const tagged = taggedWorld({ id: '000000000000000000000026' })
+  const map = taggedPtMap()
+  map.set(cacheInput(entry('pt'), 'My Own Tags'), 'A Minha Marca')
+  map.set(cacheInput(entry('pt'), 'Written by me.'), 'Escrito por mim.')
+  const { deps } = mapCache(map)
+  const [shown] = await localize([mine, tagged], { entry: entry('pt'), requesterId: creatorA.toHexString() }, deps)
+  return shown.scene_tags !== mine.scene_tags
+}
+
 type AuthoredModule = typeof import('../src/services/group-chat/authored-language')
 
 /** Import a mutated in-memory copy of the translator, so a bite runs the real code. */
@@ -597,6 +692,16 @@ async function runBites(): Promise<void> {
   // The "no change -> original object" rule removed: an untranslated world is a copy.
   const alwaysCopy = replaceOnce(service, 'if (!changed) return template', 'if (!changed) return next', 'the no-change rule')
   bite('the no-change rule', await biteCopiesUnchanged(alwaysCopy))
+
+  // The stats-only guard removed for tags: the creator's own tags are translated.
+  const TAG_LINE = "        if (Array.isArray(template.scene_tags)) next.scene_tags = template.scene_tags.map((tag) => typeof tag === 'string' ? shown(tag) : tag)\n"
+  const tagsUnguarded = replaceOnce(
+    replaceOnce(service, TAG_LINE, '', 'the tag overlay line'),
+    '      const statKeys = Object.keys(template.base_stats_template ?? {})',
+    `      if (Array.isArray(template.scene_tags)) next.scene_tags = template.scene_tags.map((tag) => typeof tag === 'string' ? shown(tag) : tag)\n      const statKeys = Object.keys(template.base_stats_template ?? {})`,
+    'the stat keys line',
+  )
+  bite('the stats-only tag guard', await biteTranslatesOwnTags(tagsUnguarded))
 
   // splitOnFailure ignored: a truncated chunk's items are never retried alone.
   const authored = readFileSync(`${root}/src/services/group-chat/authored-language.ts`, 'utf8')
