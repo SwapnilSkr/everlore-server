@@ -16,8 +16,9 @@
 import type { RelationAssertion } from '../../src/services/character-codex.service'
 import { type WorldFactSource, SOURCE_RANK, isWorldFactSource } from '../../src/utils/world-authority'
 import { surfaceToKind, SURFACE_KIN_TERMS, isFigurativeKinship } from '../../src/utils/kinship-ontology'
+import { NAME_BOUNDARY, NAME_LOWER, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 
-const NAME = "[A-Z][a-zà-ÿ'’\\-]+"
+const NAME = `[${NAME_UPPER}][${NAME_LOWER}'’\\-]+`
 // Longest-first alternation so "stepbrother" wins over "brother".
 const REL = [...SURFACE_KIN_TERMS].sort((a, b) => b.length - a.length).join('|')
 // up to two adjectives between owner and the relation word ("my dear older sister")
@@ -55,15 +56,15 @@ function extractTies(text: string): RawTie[] {
   if (!text || isFigurativeKinship(text)) return out
 
   // P1: "<Name> is/was [my|<Name>'s] [adj] <rel>"  → Name is owner's <rel>
-  const p1 = new RegExp(`\\b(${NAME})\\s+(?:is|was|are|were)\\s+(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL})\\b`, 'gi')
+  const p1 = new RegExp(`${NAME_START}(${NAME})\\s+(?:is|was|are|were)\\s+(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL})\\b`, 'gi')
   // P2: "[my|<Name>'s] [adj] <rel>[,]? <Name>"  → "my sister Mara" / "Kael's father Bram"
-  const p2 = new RegExp(`\\b(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL}),?\\s+(${NAME})\\b`, 'gi')
+  const p2 = new RegExp(`${NAME_START}(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL}),?\\s+(${NAME})${NAME_BOUNDARY}`, 'gi')
   // P3: "<Name>, [my|<Name>'s] [adj] <rel>"  → appositive "Mara, my sister"
-  const p3 = new RegExp(`\\b(${NAME}),\\s+(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL})\\b`, 'gi')
+  const p3 = new RegExp(`${NAME_START}(${NAME}),\\s+(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL})\\b`, 'gi')
   // P-NOT: "not [my|<Name>'s] [adj] <rel>"  → a contradicted/severed kind (correction)
   const pNot = new RegExp(`\\bnot\\s+(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL})\\b`, 'gi')
   // P-LIE: "lied about <Name> being [my|<Name>'s] <rel>" → retract a claimed tie
-  const pLie = new RegExp(`lied about\\s+(${NAME})\\s+being\\s+(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL})\\b`, 'gi')
+  const pLie = new RegExp(`lied about\\s+${NAME_START}(${NAME})\\s+being\\s+(my|mine|${NAME}['’]s)\\s+${ADJ}(${REL})\\b`, 'gi')
 
   let m: RegExpExecArray | null
   while ((m = p1.exec(text))) {

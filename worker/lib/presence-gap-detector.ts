@@ -1,4 +1,4 @@
-import { NAME_END, NAME_START } from '../../src/utils/name-match'
+import { NAME_END, NAME_LOWER, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 import { hasAttributedSpeech, hasNameLedPredicate } from './speaker-evidence'
 /**
  * Shared WITNESS -> ENTITY-STUB gap detector.
@@ -120,6 +120,9 @@ function titleCaseNormalized(key: string): string {
     .join(' ')
 }
 
+/** @internal for the audit */
+export const PROPER_CASE_TOKEN = new RegExp(`^[${NAME_UPPER}][${NAME_LOWER}''-]+$`)
+
 export function visibleNameCandidatesDetailed(prose: string): VisibleNameCandidate[] {
   const text = String(prose || '')
   const out: VisibleNameCandidate[] = []
@@ -129,7 +132,7 @@ export function visibleNameCandidatesDetailed(prose: string): VisibleNameCandida
   for (const raw of tokens) {
     const t = raw.trim().replace(/['\u2019]s$/i, '')
     if (t.length < 3) continue
-    if (!/^[A-Z][a-z''-]+$/.test(t)) continue
+    if (!PROPER_CASE_TOKEN.test(t)) continue
     const lower = t.toLowerCase()
     if (STOP.has(lower)) continue
     const key = normalizeName(t)
@@ -413,7 +416,7 @@ export function classifyPresenceCodexGaps(prose: string, tracked: TrackedNames):
       // Drop a bare title word ("Captain") when it directly precedes a name in the
       // prose ("Captain Voss") — the name candidate already captures that person.
       if (!TITLE_SET.has(c.display.toLowerCase())) return true
-      return !new RegExp(`${NAME_START}${escapeRe(c.display)}\\s+[A-Z][a-z]`).test(text)
+      return !new RegExp(`${NAME_START}${escapeRe(c.display)}\\s+[${NAME_UPPER}][${NAME_LOWER}]`).test(text)
     })
     .map((c) => {
       let { tier, evidence, count } = tierFor(c.display, text)

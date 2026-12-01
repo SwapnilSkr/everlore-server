@@ -1668,7 +1668,9 @@ await check('story prompt fixed fixture hashes unchanged; only group kind hands 
   // Continue run to that rule; re-hashed the same way.
   // accented names (2026-12-01, al-0b-1) swapped `\\b` for NAME_START/NAME_END beside
   // interpolated names in this source; the group-only handoff did not move, so re-hashed.
-  assert.equal(createHash('sha256').update(originalStory).digest('hex'), '57edd5d3ac67c61df69fdc760f1e67675acbe483ec8f5c5a12508530592670e1')
+  // accented name shapes (2026-12-02, al-0b-3) widened the alias reader's letter classes
+  // (Latin-1 superset of ASCII); no prompt text and no handoff moved, so re-hashed.
+  assert.equal(createHash('sha256').update(originalStory).digest('hex'), '0a79afebf9d4375f03b08f70e4653d64b87b006422126d313ced6fc342839dac')
   const before = await readFile(new URL('../src/utils/prompt-builder.ts', import.meta.url), 'utf8')
   // rl-3r: the continuity player half and `openingSceneCanon` now read through
   // `witnessOf`, so this source moved while the prompt it EMITS did not —

@@ -10,6 +10,7 @@
  *
  * Pure → runs on the post-stream tail, off TTFT.
  */
+import { NAME_BOUNDARY, NAME_LOWER, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 
 function clean(text: string): string {
   return String(text || '')
@@ -20,19 +21,19 @@ function clean(text: string): string {
 
 // NAME must stay CASE-SENSITIVE (a capitalized proper noun) — so the regexes use NO
 // `i` flag, and any keyword that can be sentence-initial allows both cases explicitly.
-const NAME = "[A-Z][a-zà-ÿ'’\\-]+(?:\\s+[A-Z][a-zà-ÿ'’\\-]+)?"
+const NAME = `[${NAME_UPPER}][${NAME_LOWER}'’\\-]+(?:\\s+[${NAME_UPPER}][${NAME_LOWER}'’\\-]+)?`
 // First/second-person targets that mean "with the player/viewpoint".
 const WITH_YOU = '(?:with\\s+)?(?:me|us|you|the party|my side|our group)'
 const PLACE = "(?:the\\s+)?([A-Za-zà-ÿ'’\\- ]{2,40}?)"
 
 /** "X joins/comes with you", "X decides to accompany you", "X travels with us". */
 const JOIN_SUBJECT = new RegExp(
-  `\\b(${NAME})\\s+(?:(?:decides?|agrees?|chooses?|offers?)\\s+to\\s+)?(?:joins?|comes? along|comes? with|accompan(?:y|ies)|travels? with|rides? with|sets? off with|leaves? with|comes? too|tags? along|falls? in beside|walks? with)\\s+${WITH_YOU}\\b`,
+  `${NAME_START}(${NAME})\\s+(?:(?:decides?|agrees?|chooses?|offers?)\\s+to\\s+)?(?:joins?|comes? along|comes? with|accompan(?:y|ies)|travels? with|rides? with|sets? off with|leaves? with|comes? too|tags? along|falls? in beside|walks? with)\\s+${WITH_YOU}\\b`,
 )
 /** Player-led, where the verb itself carries the companionship: "I set off with
  *  Mara", "I ride with Mara". The "with" is what makes these unambiguous. */
 const JOIN_PLAYER = new RegExp(
-  `\\b(?:I|[Ww]e)\\s+(?:set off with|set out with|leave with|head out with|travel with|ride with|depart with|go with)\\s+(${NAME})\\b`,
+  `\\b(?:I|[Ww]e)\\s+(?:set off with|set out with|leave with|head out with|travel with|ride with|depart with|go with)\\s+(${NAME})${NAME_BOUNDARY}`,
 )
 /**
  * Player-led with a BARE verb: "I take Mara with me", "I bring Mara along".
@@ -59,22 +60,22 @@ const JOIN_PLAYER_BARE = new RegExp(
  * explicit "with me/along" is as unambiguous as the other join phrasings.
  */
 const JOIN_IMPERATIVE = new RegExp(
-  `\\b(${NAME}),\\s*(?:please\\s+)?(?:come|walk|ride|follow|travel)\\s+(?:with\\s+(?:me|us)|along)\\b` +
-    `|\\b(?:[Cc]ome|[Ww]alk|[Rr]ide|[Ff]ollow|[Tt]ravel)\\s+(?:with\\s+(?:me|us)|along),\\s*(${NAME})\\b`,
+  `${NAME_START}(${NAME}),\\s*(?:please\\s+)?(?:come|walk|ride|follow|travel)\\s+(?:with\\s+(?:me|us)|along)\\b` +
+    `|\\b(?:[Cc]ome|[Ww]alk|[Rr]ide|[Ff]ollow|[Tt]ravel)\\s+(?:with\\s+(?:me|us)|along),\\s*(${NAME})${NAME_BOUNDARY}`,
 )
 
 /** "together with Mara …", "Mara and I set off". */
 const JOIN_TOGETHER = new RegExp(
-  `\\b(?:[Tt]ogether with|[Aa]longside)\\s+(${NAME})\\b|\\b(${NAME})\\s+and\\s+I\\s+(?:set off|set out|leave|depart|travel|ride|head out|head off|journey)\\b`,
+  `\\b(?:[Tt]ogether with|[Aa]longside)\\s+(${NAME})${NAME_BOUNDARY}|${NAME_START}(${NAME})\\s+and\\s+I\\s+(?:set off|set out|leave|depart|travel|ride|head out|head off|journey)\\b`,
 )
 
 /** "X stays behind", "X remains here", "X parts ways", "we part ways with X". */
 const PART_SUBJECT = new RegExp(
-  `\\b(${NAME})\\s+(?:stays?|remains?|stops?)\\s+(?:behind|here|back)\\b|\\b(?:[Pp]art ways with|say(?:s)? goodbye to|bid(?:s)? farewell to|leave(?:s)? behind|split(?:s)? from|part(?:s)? from)\\s+(${NAME})\\b`,
+  `${NAME_START}(${NAME})\\s+(?:stays?|remains?|stops?)\\s+(?:behind|here|back)\\b|\\b(?:[Pp]art ways with|say(?:s)? goodbye to|bid(?:s)? farewell to|leave(?:s)? behind|split(?:s)? from|part(?:s)? from)\\s+(${NAME})${NAME_BOUNDARY}`,
 )
 /** "X leaves/heads/departs [for <place>]" — a parting, optionally with a destination. */
 const PART_DEPART = new RegExp(
-  `\\b(${NAME})\\s+(?:leaves?|departs?|rides? off|sets? off|storms? off|walks? off|goes? off|heads?(?:\\s+(?:back|off))?|returns?|goes?(?:\\s+back)?)(?:\\s+(?:for|to|towards|home to|back to)\\s+${PLACE})?(?=[.!?,]|$)`,
+  `${NAME_START}(${NAME})\\s+(?:leaves?|departs?|rides? off|sets? off|storms? off|walks? off|goes? off|heads?(?:\\s+(?:back|off))?|returns?|goes?(?:\\s+back)?)(?:\\s+(?:for|to|towards|home to|back to)\\s+${PLACE})?(?=[.!?,]|$)`,
 )
 
 /**

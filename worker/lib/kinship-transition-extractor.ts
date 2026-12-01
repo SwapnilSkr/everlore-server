@@ -15,8 +15,9 @@
  */
 import type { WorldFactSource } from '../../src/utils/world-authority'
 import { type LifecycleState, SURFACE_KIN_TERMS, isFigurativeKinship } from '../../src/utils/kinship-ontology'
+import { NAME_END, NAME_LOWER, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 
-const NAME = "[A-Z][a-zà-ÿ'’\\-]+"
+const NAME = `[${NAME_UPPER}][${NAME_LOWER}'’\\-]+`
 const REL = [...SURFACE_KIN_TERMS].sort((a, b) => b.length - a.length).join('|')
 const ADJ = `(?:[a-zà-ÿ'’\\-]+\\s+){0,2}`
 // "my" / "<Name>'s" / "your" anchor to a concrete endpoint; "your" addresses the
@@ -58,8 +59,8 @@ function extractFromText(text: string, source: WorldFactSource): LifecycleTransi
   // STATE TRANSITIONS: an owner+rel and a cue within the same ~40-char window,
   // in either order ("my father died" / "they buried my father").
   for (const { state, cue } of CUES) {
-    const relThenCue = new RegExp(`\\b${OWNER}\\s+${ADJ}(${REL})\\b[^.!?]{0,40}?\\b(?:${cue})\\b`, 'gi')
-    const cueThenRel = new RegExp(`\\b(?:${cue})\\b[^.!?]{0,40}?\\b${OWNER}\\s+${ADJ}(${REL})\\b`, 'gi')
+    const relThenCue = new RegExp(`${NAME_START}${OWNER}\\s+${ADJ}(${REL})\\b[^.!?]{0,40}?\\b(?:${cue})\\b`, 'gi')
+    const cueThenRel = new RegExp(`\\b(?:${cue})\\b[^.!?]{0,40}?${NAME_START}${OWNER}\\s+${ADJ}(${REL})\\b`, 'gi')
     let m: RegExpExecArray | null
     while ((m = relThenCue.exec(text))) {
       const owner = resolveOwner(m[1])

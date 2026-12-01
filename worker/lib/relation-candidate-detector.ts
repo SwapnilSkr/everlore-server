@@ -1,4 +1,5 @@
 import { isFigurativeKinship, surfaceToKind } from '../../src/utils/kinship-ontology'
+import { NAME_BOUNDARY, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 
 export type DetectedRelationCandidate = {
   characterName: string
@@ -16,7 +17,7 @@ const TERMS = [
   'wife', 'husband', 'fiance', 'fiancee', 'partner',
 ]
 const REL = TERMS.join('|')
-const NAME = "[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+(?:\\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+){0,2}"
+const NAME = `[${NAME_UPPER}][A-Za-zÀ-ÖØ-öø-ÿ'’-]+(?:\\s+[${NAME_UPPER}][A-Za-zÀ-ÖØ-öø-ÿ'’-]+){0,2}`
 
 function narrationOnly(text: string): string {
   return String(text || '')
@@ -38,9 +39,9 @@ export function detectNarratedRelationCandidates(prose: string): DetectedRelatio
   const patterns = [
     // Deliberately case-sensitive: `i` would also make NAME's [A-Z] accept
     // ordinary prose such as "is there now" as a person's name.
-    new RegExp(`\\b(${NAME})\\s+(?:is|was)\\s+your\\s+(${REL})\\b`, 'g'),
-    new RegExp(`\\byour\\s+(${REL}),\\s+(${NAME})\\b`, 'g'),
-    new RegExp(`\\b(${NAME}),\\s+your\\s+(${REL})\\b`, 'g'),
+    new RegExp(`${NAME_START}(${NAME})\\s+(?:is|was)\\s+your\\s+(${REL})\\b`, 'g'),
+    new RegExp(`\\byour\\s+(${REL}),\\s+(${NAME})${NAME_BOUNDARY}`, 'g'),
+    new RegExp(`${NAME_START}(${NAME}),\\s+your\\s+(${REL})\\b`, 'g'),
   ]
   const out: DetectedRelationCandidate[] = []
   const seen = new Set<string>()

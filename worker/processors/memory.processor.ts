@@ -15,7 +15,7 @@ import { embed, callLLM, AI_MODELS } from '../../src/ai'
 import { randomUUID } from 'crypto'
 import { getRedisClient } from '../../src/config/redis'
 import { idString, parseObjectId } from '../../src/utils/mongo-id'
-import { NAME_END, NAME_START } from '../../src/utils/name-match'
+import { NAME_BOUNDARY, NAME_END, NAME_LOWER, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 import { liveInstanceExists } from '../../src/utils/live-instance'
 import { entityGraphService, normalizeEntityName } from '../../src/services/entity-graph.service'
 import { locationService } from '../../src/services/location.service'
@@ -141,15 +141,16 @@ function uniqCorrections(values: string[]): string[] {
  * Returns the OLD term(s) after "not", which should be retired from active memory
  * atoms if this turn also curates a correcting atom.
  */
-function extractExplicitCorrections(input: string): string[] {
+/** @internal for the audit */
+export function extractExplicitCorrections(input: string): string[] {
   const text = String(input || '').replace(/\s+/g, ' ').trim()
   if (!text) return []
   const oldTerms: string[] = []
-  const proper = `[A-Z][A-Za-z0-9'’-]*(?:\\s+[A-Z][A-Za-z0-9'’-]*){0,3}`
-  for (const match of text.matchAll(new RegExp(`\\bnot\\s+(${proper})\\b`, 'g'))) {
+  const proper = `[${NAME_UPPER}][A-Za-z0-9${NAME_LOWER}${NAME_UPPER}'’-]*(?:\\s+[${NAME_UPPER}][A-Za-z0-9${NAME_LOWER}${NAME_UPPER}'’-]*){0,3}`
+  for (const match of text.matchAll(new RegExp(`\\bnot\\s+(${proper})${NAME_BOUNDARY}`, 'g'))) {
     oldTerms.push(match[1])
   }
-  for (const match of text.matchAll(new RegExp(`\\b(?:actually|it is|it's|its)\\s+${proper}\\s*,?\\s+not\\s+(${proper})\\b`, 'gi'))) {
+  for (const match of text.matchAll(new RegExp(`\\b(?:actually|it is|it's|its)\\s+${proper}\\s*,?\\s+not\\s+(${proper})${NAME_BOUNDARY}`, 'gi'))) {
     oldTerms.push(match[1])
   }
   return uniqCorrections(oldTerms)

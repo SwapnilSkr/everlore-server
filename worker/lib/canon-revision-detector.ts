@@ -1,4 +1,4 @@
-import { NAME_START } from '../../src/utils/name-match'
+import { NAME_BOUNDARY, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 
 /**
  * Conservative, narrator-only detector for canon-review candidates.
@@ -33,7 +33,7 @@ const RELATIONS = [
   'wife', 'husband', 'fiance', 'fiancee', 'partner',
 ]
 
-const PROPER_NAME = "[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+(?:\\s+[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'’-]+){0,2}"
+const PROPER_NAME = `[${NAME_UPPER}][A-Za-zÀ-ÖØ-öø-ÿ'’-]+(?:\\s+[${NAME_UPPER}][A-Za-zÀ-ÖØ-öø-ÿ'’-]+){0,2}`
 
 function normalized(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -89,7 +89,7 @@ export function detectCanonRevisionCandidates(
     for (const referent of [card.canonical_name, ...(card.aliases || [])]) {
       if (!referent || referent.length < 3) continue
       const re = new RegExp(
-        `${NAME_START}${escapeRegex(referent)}(?:'s|’s)\\s+(?:real\\s+)?name\\s+(?:was|is)\\s+(${PROPER_NAME})\\b`,
+        `${NAME_START}${escapeRegex(referent)}(?:'s|’s)\\s+(?:real\\s+)?name\\s+(?:was|is)\\s+(${PROPER_NAME})${NAME_BOUNDARY}`,
         'g',
       )
       let match: RegExpExecArray | null
@@ -112,8 +112,8 @@ export function detectCanonRevisionCandidates(
   // card. This is a likely identity reveal, not a fresh kinship assertion.
   const rel = RELATIONS.join('|')
   const relationPatterns = [
-    new RegExp(`\\b(${PROPER_NAME}),\\s+your\\s+(${rel})\\b`, 'g'),
-    new RegExp(`\\b(${PROPER_NAME})\\s+(?:is|was)\\s+your\\s+(${rel})\\b`, 'g'),
+    new RegExp(`${NAME_START}(${PROPER_NAME}),\\s+your\\s+(${rel})\\b`, 'g'),
+    new RegExp(`${NAME_START}(${PROPER_NAME})\\s+(?:is|was)\\s+your\\s+(${rel})\\b`, 'g'),
   ]
   for (const re of relationPatterns) {
     let match: RegExpExecArray | null

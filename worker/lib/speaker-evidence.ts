@@ -1,3 +1,5 @@
+import { NAME_LOWER, NAME_UPPER } from '../../src/utils/name-match'
+
 /** Positional dialogue evidence, shared by presence and card promotion. */
 export interface SpeechAttribution {
   quote: string
@@ -9,7 +11,7 @@ export interface SpeechAttribution {
   quoteEnd: number
 }
 
-const PROPER_NAME = "[A-Z][a-z]+(?:['’-][A-Za-z]+)*(?:[ \\t]+[A-Z][a-z]+(?:['’-][A-Za-z]+)*){0,2}"
+const PROPER_NAME = `[${NAME_UPPER}][${NAME_LOWER}]+(?:['’-][A-Za-z${NAME_LOWER}${NAME_UPPER}]+)*(?:[ \\t]+[${NAME_UPPER}][${NAME_LOWER}]+(?:['’-][A-Za-z${NAME_LOWER}${NAME_UPPER}]+)*){0,2}`
 const SUBJECT = `(?:[Hh]e|[Ss]he|[Tt]hey|${PROPER_NAME})`
 const PRONOUN = /^(?:he|she|they)$/i
 // These are grammatical subjects/determiners, not a vocabulary of actions.
@@ -70,7 +72,7 @@ export function hasAttributedSelfName(name: string, prose: string, knownCards: r
 export function hasNameLedPredicate(name: string, prose: string): boolean {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const narration = plain(prose).replace(/[“"]([^”"]{0,600})[”"]/g, ' ')
-  const re = new RegExp(`(?:^|[.!?…;:\\n]|,)[ \\t]*(?:[A-Z][a-z]+[ \\t]+)?${escaped}[ \\t]+([a-z][a-z'’-]*)\\b`, 'g')
+  const re = new RegExp(`(?:^|[.!?…;:\\n]|,)[ \\t]*(?:[${NAME_UPPER}][${NAME_LOWER}]+[ \\t]+)?${escaped}[ \\t]+([a-z][a-z'’-]*)\\b`, 'g')
   return [...narration.matchAll(re)].some((match) => {
     if (NON_PREDICATE.test(match[1])) return false
     const predicate = narration.slice(match.index! + match[0].length - match[1].length)

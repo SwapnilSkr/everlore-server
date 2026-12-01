@@ -15,6 +15,7 @@ import {
   scoreLocationNameMatch,
   significantLocationTokens,
 } from '../utils/location-identity'
+import { NAME_LOWER, NAME_START, NAME_UPPER } from '../utils/name-match'
 
 export {
   belongsAtAnotherLocation,
@@ -48,14 +49,17 @@ export function entityNameTokens(canonicalName: string, aliases: string[] = []):
   return [...out]
 }
 
+/** Capitalized runs ("Captain Vex") → their individual normalized tokens.
+ *  @internal for the audit */
+export const CAPITALIZED_RUN_PATTERN = new RegExp(`${NAME_START}[${NAME_UPPER}][a-zA-Z${NAME_LOWER}${NAME_UPPER}'’-]+`, 'g')
+
 /** Candidate tokens FROM the input text. Capitalization is the strongest cue for
  *  a proper noun, but we also keep all ≥3-char normalized words so a lowercased or
  *  mid-sentence name still matches — the indexed query is just a candidate FILTER;
  *  the exact whole-word check downstream preserves matching semantics. */
-function inputCandidateTokens(text: string): string[] {
+export function inputCandidateTokens(text: string): string[] {
   const out = new Set<string>()
-  // Capitalized runs ("Captain Vex") → their individual normalized tokens.
-  for (const m of text.match(/\b[A-Z][a-zA-Z'’-]+/g) || []) {
+  for (const m of text.match(CAPITALIZED_RUN_PATTERN) || []) {
     const n = normalizeEntityName(m)
     if (n.length >= ENTITY_TOKEN_MIN) out.add(n)
   }

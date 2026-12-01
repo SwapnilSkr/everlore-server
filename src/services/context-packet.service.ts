@@ -15,6 +15,7 @@ import type { LocationAnchorDoc } from '../models/location.model'
 import { type WorldFactSource, confidenceTier } from '../utils/world-authority'
 import { loadCurrentSceneState } from './scene-state.service'
 import { witnessOf, keywordQueryTextFor } from '../utils/witness'
+import { NAME_BOUNDARY, NAME_LOWER, NAME_START, NAME_UPPER } from '../utils/name-match'
 import { offeredChipEnglish } from '../../worker/lib/player-turn'
 import type { SceneStateDoc } from '../models/scene-state.model'
 import type { PrepStages } from '../models/generation-log.model'
@@ -30,6 +31,9 @@ const MEMORY_PIN_LIMIT = 3
  *  hedged to a hint so the narrator won't teleport them back to a place they
  *  likely left long ago. The recency analog of the kinship brief's confidence tier. */
 const FRESH_POSITION_WINDOW = 30
+/** Capitalized name runs the turn's input names, to wake dormant stubs by.
+ *  @internal for the audit */
+export const NAME_CUE_PATTERN = new RegExp(`${NAME_START}[${NAME_UPPER}][${NAME_LOWER}'’-]+${NAME_BOUNDARY}`, 'g')
 
 /**
  * Everything one turn's prompt is assembled from, gathered in ONE place and in
@@ -323,7 +327,7 @@ export async function buildContextPacket(params: {
     // join the RAG entity neighbourhood below so their memories are retrievable.
     const stubWakeStartedAt = Date.now()
     try {
-      const nameCues = (userMessage.match(/\b[A-Z][a-zà-ÿ'’-]+\b/g) || []).slice(0, 16)
+      const nameCues = (userMessage.match(NAME_CUE_PATTERN) || []).slice(0, 16)
       const woken = await entityGraphService.wakeStubsByCues({
         instanceId,
         names: nameCues,

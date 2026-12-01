@@ -44,3 +44,14 @@ export function nameRegex(name: string, flags = 'i'): RegExp {
 const LATIN_WORD_CLASS = 'A-Za-z0-9_\\u00C0-\\u024F'
 export const NAME_START = `(?<![${LATIN_WORD_CLASS}])`
 export const NAME_END = `(?![${LATIN_WORD_CLASS}])`
+/**
+ * `\b` with Latin letters counted as word characters, for the end of a name
+ * PATTERN whose letters may finish on an apostrophe or hyphen ("James' horse").
+ * On ASCII text it is exactly `\b`; NAME_END would keep the trailing "'".
+ */
+export const NAME_BOUNDARY = `(?:(?<=[${LATIN_WORD_CLASS}])(?![${LATIN_WORD_CLASS}])|(?<![${LATIN_WORD_CLASS}])(?=[${LATIN_WORD_CLASS}]))`
+
+/** Latin-1 letters, a strict superset of ASCII, so English text matches as before. */
+export const NAME_UPPER = 'A-ZÀ-ÖØ-Þ'
+/** Latin-1 letters, a strict superset of ASCII, so English text matches as before. */
+export const NAME_LOWER = 'a-zß-öø-ÿ'

@@ -27,7 +27,7 @@ import { storyPlayerGender } from '../../src/models/player-gender'
 import { lengthMaxTokens } from '../../src/utils/narrative-styles'
 import { NSFW_MODE } from '../../src/utils/chat-modes'
 import { parsePlayerInput } from '../../src/utils/player-input-parser'
-import { NAME_END, NAME_START } from '../../src/utils/name-match'
+import { NAME_END, NAME_LOWER, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 import { applyStateMutations, applyFlagMutations } from '../../src/utils/state-mutator'
 import { countTokens } from '../../src/utils/token-counter'
 import { normalizeNarrationMarkers, validateProseHygiene } from '../../src/utils/prose-hygiene'
@@ -331,6 +331,8 @@ function narrativeHonorsDestination(narrative: string, destination: string): boo
  * card alongside the existing "The Player" entity (the dual-identity bug). Only a
  * proper-cased name (1-3 tokens) is accepted, so an "I am tired" never matches.
  */
+const PROPER_CASE_START = new RegExp(`^[${NAME_UPPER}]`)
+
 export function detectSelfIntroName(input: string): string | null {
   const text = String(input || '')
     .replace(/\s+/g, ' ')
@@ -340,7 +342,7 @@ export function detectSelfIntroName(input: string): string | null {
   // self-introduction trigger. The trigger match is case-insensitive; the
   // captured name must still be Proper-Cased (enforced post-capture) so "I am
   // tired" never matches but "I am Lena" does.
-  const proper = `([A-Za-z][A-Za-z'’-]+(?:\\s+[A-Za-z'’-]+){0,2})`
+  const proper = `([A-Za-z${NAME_LOWER}${NAME_UPPER}][A-Za-z${NAME_LOWER}${NAME_UPPER}'’-]+(?:\\s+[A-Za-z${NAME_LOWER}${NAME_UPPER}'’-]+){0,2})`
   const patterns = [
     new RegExp(`\\b(?:my name is|call me|i am called|they call me|name['’]s)\\s+${proper}`, 'i'),
     new RegExp(`\\b(?:i am|i['’]m|im)\\s+${proper}`, 'i'),
@@ -380,7 +382,7 @@ export function detectSelfIntroName(input: string): string | null {
     const name = m[1].trim()
     const firstToken = name.split(/\s+/)[0] || ''
     // The first token must be capitalized in the ORIGINAL text — a real name.
-    if (!/^[A-Z]/.test(firstToken)) continue
+    if (!PROPER_CASE_START.test(firstToken)) continue
     if (STOP.has(name.toLowerCase()) || STOP.has(firstToken.toLowerCase())) continue
     return name
   }

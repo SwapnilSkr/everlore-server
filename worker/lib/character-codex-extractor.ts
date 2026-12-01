@@ -7,7 +7,7 @@ import type { CharacterIdentityKind, RelationshipMeterKey } from '../../src/mode
 import { classifyPresenceCodexGaps, isActionableMention } from './presence-gap-detector'
 import { hasAttributedSelfName, hasAttributedSpeech, hasNameLedPredicate } from './speaker-evidence'
 import { isAbstractNonPersonTerm, isLabelLike } from '../../src/utils/person-identity'
-import { NAME_END } from '../../src/utils/name-match'
+import { NAME_END, NAME_LOWER, NAME_UPPER } from '../../src/utils/name-match'
 import {
   relationshipEvidenceBindsToCharacter,
   relationshipInitializationFromEvidence,
@@ -373,6 +373,9 @@ export const IDENTITY_SCOPE_STALE_TURNS = 12
  * as in {@link labelCapitalizationEvidence}. No list of honorifics: Ser, Archon,
  * Kaptan and whatever the next world invents are judged by their own prose.
  */
+/** @internal for the audit */
+export const NEXT_WORD_PROPER = new RegExp(`^\\s+[${NAME_UPPER}][${NAME_LOWER}]`)
+
 export function readsAsBareTitle(token: string, prose: string): boolean {
   const word = String(token || '').trim()
   if (!word || /\s/.test(word)) return false
@@ -386,7 +389,7 @@ export function readsAsBareTitle(token: string, prose: string): boolean {
     const after = text.slice(at + match[0].length)
     // "Ser Roland" — the next word is capitalized, so this occurrence is a
     // modifier on somebody else's name and says nothing about this word.
-    if (/^\s+[A-Z][a-z]/.test(after)) continue
+    if (NEXT_WORD_PROPER.test(after)) continue
     if (/^[a-z]/.test(match[0])) sawStandaloneLowercase = true
     else if (!isSentenceInitial(text, at)) sawStandaloneProper = true
   }
