@@ -37,6 +37,11 @@ import type { ObjectId } from 'mongodb'
 import type { WorldTextTranslationDoc } from '../models/world-text-translation.model'
 import type { StatDefinitionDoc, WorldTemplateDoc } from '../models/world-template.model'
 
+/** A shown member's one translatable text. The name is never translated. */
+interface WorldMemberRef {
+  role?: unknown
+}
+
 /** The overlay keys the contract adds; never part of the stored document. */
 interface WorldOverlay {
   title?: string
@@ -44,6 +49,7 @@ interface WorldOverlay {
   global_lore?: string
   opening_line?: string
   scene_tags?: string[]
+  members?: WorldMemberRef[]
   base_stats_template?: Record<string, StatDefinitionDoc>
   stat_labels?: Record<string, string>
   display_language?: string
@@ -63,12 +69,36 @@ export function appLanguageEntry(
 }
 
 /**
+ * The roles a group's cards show: a public group payload carries them on
+ * `members`, a stored group on `seed_cast`. Any other kind shows none — a solo
+ * world's cast is never displayed, so it is never translated. Non-blank strings
+ * only, in order. Names are never roles and are never collected.
+ */
+export function worldRoleTexts(
+  t: Partial<WorldTemplateDoc> & { members?: WorldMemberRef[] },
+): string[] {
+  const source: Array<{ role?: unknown }> = Array.isArray(t.members)
+    ? t.members
+    : t.kind === 'group'
+      ? t.seed_cast ?? []
+      : []
+  const roles: string[] = []
+  for (const item of source) {
+    const role = item?.role
+    if (typeof role === 'string' && role.trim()) roles.push(role)
+  }
+  return roles
+}
+
+/**
  * Every text a world shows in a language, in payload order: its title, its
  * description, each stat's key (the name) and its description, then each scene
- * tag. The stat keys are translated as labels only — the engine keeps reading
- * the keys.
+ * tag, then each member role. The stat keys are translated as labels only — the
+ * engine keeps reading the keys.
  */
-export function worldDisplayTexts(t: Partial<WorldTemplateDoc>): string[] {
+export function worldDisplayTexts(
+  t: Partial<WorldTemplateDoc> & { members?: WorldMemberRef[] },
+): string[] {
   const texts: string[] = []
   const add = (value: unknown) => {
     if (typeof value === 'string' && value.trim()) texts.push(value)
@@ -80,6 +110,7 @@ export function worldDisplayTexts(t: Partial<WorldTemplateDoc>): string[] {
     add(def?.description)
   }
   for (const tag of Array.isArray(t.scene_tags) ? t.scene_tags : []) add(tag)
+  for (const role of worldRoleTexts(t)) add(role)
   return texts
 }
 
@@ -119,7 +150,7 @@ export interface WorldLanguageDeps {
  * field, so English is byte-identical and an all-miss page allocates nothing.
  * An overlay failure must never fail Explore: the authored array comes back.
  */
-export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>>(
+export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc> & { members?: WorldMemberRef[] }>(
   templates: T[],
   params: { entry?: ReplyLanguageEntry; requesterId?: string | null; statsOnly?: boolean },
   deps: WorldLanguageDeps = {},
@@ -153,6 +184,11 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
         if (typeof template.global_lore === 'string') next.global_lore = shown(template.global_lore)
         if (typeof template.opening_line === 'string') next.opening_line = shown(template.opening_line)
         if (Array.isArray(template.scene_tags)) next.scene_tags = template.scene_tags.map((tag) => typeof tag === 'string' ? shown(tag) : tag)
+        // Only a group's roles travel on the payload; a member's name and face
+        // are never translated, so they ride through untouched.
+        if (Array.isArray(template.members)) {
+          next.members = template.members.map((m) => m && typeof m.role === 'string' ? { ...m, role: shown(m.role) } : m)
+        }
         const stats: Record<string, StatDefinitionDoc> = {}
         for (const [key, def] of Object.entries(template.base_stats_template ?? {})) {
           stats[key] = typeof def.description === 'string' ? { ...def, description: shown(def.description) } : def

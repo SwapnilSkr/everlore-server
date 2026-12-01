@@ -120,7 +120,7 @@ async function main() {
   await connectMongo()
   const cursor = mongoColl.worldTemplates().find(
     { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' } },
-    { projection: { title: 1, description: 1, global_lore: 1, scene_tags: 1, opening_line: 1, base_stats_template: 1, kind: 1 } },
+    { projection: { title: 1, description: 1, global_lore: 1, scene_tags: 1, opening_line: 1, base_stats_template: 1, kind: 1, seed_cast: 1 } },
   )
   if (options.limitTemplates) cursor.limit(options.limitTemplates)
   const templates = await cursor.toArray()

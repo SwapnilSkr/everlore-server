@@ -33,6 +33,7 @@ import {
   storeWorldSearchText,
   worldDisplayTexts,
   worldLongTexts,
+  worldRoleTexts,
   type WorldLanguageDeps,
   type WorldSearchFinder,
 } from '../src/services/world-language.service'
@@ -85,6 +86,19 @@ function mapCache(map: Map<string, string>) {
     },
   }
   return { deps, reads }
+}
+
+/** A cache that already holds every entry in `map`, whether or not this page
+ *  asked for it. `shown` can then answer for a text the overlay should never
+ *  ask about — a member's name — so the guard that keeps names out is what a
+ *  mutant has to break. */
+function fullMapCache(map: Map<string, string>) {
+  const deps: WorldLanguageDeps = {
+    prime: async (_lang, _texts, warm: AuthoredLanguageWarm) => {
+      for (const [key, value] of map) warm.values.set(key, value)
+    },
+  }
+  return { deps }
 }
 
 const creatorA = new ObjectId('00000000000000000000000a')
@@ -162,6 +176,47 @@ function taggedPtMap(): Map<string, string> {
   add('Comedy', 'Comédia')
   add('Long lore about the tagged coast.', 'Longa lore sobre a costa marcada.')
   add('What awaits is a lamp on the water.', 'O que aguarda é uma lâmpada na água.')
+  return map
+}
+
+/** A group payload as `publicGroupTemplate` builds it: its members carry a
+ *  name, a role and a face, and it has a scene tag and a stat to overlay. */
+function groupWorld(params: {
+  id: string
+  creator?: ObjectId
+  members?: Array<Record<string, unknown>>
+}): Partial<WorldTemplateDoc> & { members: Array<Record<string, unknown>> } {
+  return {
+    _id: new ObjectId(params.id),
+    creator_id: params.creator ?? creatorB,
+    title: 'The Lamplit Inn',
+    description: 'An inn where every guest is someone.',
+    kind: 'group',
+    scene_tags: ['Cozy'],
+    base_stats_template: {
+      mood: { default: 5, min: 0, max: 10, description: 'Mood' },
+    },
+    members: params.members ?? [
+      { name: 'Mara Vell', role: 'Innkeeper', portrait_url: 'https://cdn/mara.png' },
+      { name: 'Ivo Brand', role: 'Bard', portrait_url: 'https://cdn/ivo.png' },
+    ],
+  }
+}
+
+/** One pt rendering per authored text of a group, its members' names included
+ *  so a translated name would show up in the diff rather than hide as a miss. */
+function groupPtMap(): Map<string, string> {
+  const map = new Map<string, string>()
+  const add = (text: string, rendered: string) => map.set(cacheInput(entry('pt'), text), rendered)
+  add('The Lamplit Inn', 'A Estalagem da Lâmpada')
+  add('An inn where every guest is someone.', 'Uma estalagem onde cada hóspede é alguém.')
+  add('Cozy', 'Aconchegante')
+  add('mood', 'Humor')
+  add('Mood', 'Ânimo')
+  add('Innkeeper', 'Estalajadeira')
+  add('Bard', 'Bardo')
+  add('Mara Vell', 'Mara Vell PT')
+  add('Ivo Brand', 'Ivo Brand PT')
   return map
 }
 
@@ -459,6 +514,72 @@ check('(r) a pt page with nothing cached returns the SAME object for a world wit
   assert.equal(shown, tagged, 'an untranslated world with tags and an opening must keep its own object')
 })
 
+// ── (s) the roles come from members, else a stored group's seed_cast ───────
+check('(s) worldRoleTexts reads members when present, seed_cast for a stored group, nothing for a solo world', () => {
+  assert.deepEqual(
+    worldRoleTexts({ members: [{ role: 'Innkeeper' }, { role: 'Bard' }] }),
+    ['Innkeeper', 'Bard'],
+    'a public group payload carries the roles on its members',
+  )
+  assert.deepEqual(
+    worldRoleTexts({
+      kind: 'group',
+      seed_cast: [
+        { name: 'Mara', role: 'Innkeeper' },
+        { name: 'Ivo', role: 'Bard' },
+      ],
+    }),
+    ['Innkeeper', 'Bard'],
+    'a stored group carries the roles on its seed_cast',
+  )
+  assert.deepEqual(
+    worldRoleTexts({ kind: 'world', seed_cast: [{ name: 'Guide', role: 'Guide' }] }),
+    [],
+    'a solo world\'s cast is never shown, so it is never translated',
+  )
+  assert.deepEqual(
+    worldRoleTexts({
+      members: [{ role: '  ' }, { role: 7 }, {}, { role: 'Guard' }],
+    }),
+    ['Guard'],
+    'blanks and non-strings are dropped, order kept',
+  )
+  assert.deepEqual(worldRoleTexts({}), [], 'no members and not a group is nothing')
+})
+
+// ── (t) a group's roles are overlaid, its names and faces are not ──────────
+check('(t) pt translates each role, keeps names byte-identical and portraits, and leaves stats-only members untouched', async () => {
+  const group = groupWorld({ id: '000000000000000000000031' })
+  const { deps } = fullMapCache(groupPtMap())
+  const [shown] = await localizeWorldTemplates([group], { entry: entry('pt'), requesterId: null }, deps)
+  assert.notEqual(shown, group)
+  const members = shown.members as Array<Record<string, unknown>>
+  assert.deepEqual(members.map((m) => m.role), ['Estalajadeira', 'Bardo'], 'each role is translated, in order')
+  // The cache holds a rendering for each name too: a name touched by the overlay would show here.
+  assert.deepEqual(members.map((m) => m.name), ['Mara Vell', 'Ivo Brand'], 'each name is byte-identical')
+  assert.deepEqual(
+    members.map((m) => m.portrait_url),
+    ['https://cdn/mara.png', 'https://cdn/ivo.png'],
+    'each portrait is kept',
+  )
+  assert.equal(shown.display_language, 'pt')
+  assert.deepEqual((group.members as Array<Record<string, unknown>>).map((m) => m.role), ['Innkeeper', 'Bard'], 'the stored world is not mutated')
+
+  const { deps: statsDeps } = fullMapCache(groupPtMap())
+  const [authoring] = await localizeWorldTemplates([group], { entry: entry('pt'), requesterId: null, statsOnly: true }, statsDeps)
+  assert.equal(authoring.members, group.members, 'a stats-only read leaves members untouched')
+  assert.deepEqual((authoring.members as Array<Record<string, unknown>>).map((m) => m.role), ['Innkeeper', 'Bard'], 'stats-only roles stay as written')
+})
+
+// ── (u) an all-miss group is the SAME object ───────────────────────────────
+check('(u) a pt group with nothing cached returns the SAME object', async () => {
+  const group = groupWorld({ id: '000000000000000000000032' })
+  const { deps } = mapCache(new Map())
+  const [shown] = await localizeWorldTemplates([group], { entry: entry('pt'), requesterId: null }, deps)
+  assert.equal(shown, group, 'an untranslated group must keep its own object')
+  assert.equal('display_language' in shown, false, 'no field may appear on an untranslated group')
+})
+
 // ── (l) the search row is written only when the shown text changed ─────────
 check('(l) storeWorldSearchText writes a changed row, skips English, keys on id:lang', async () => {
   const targetId = new ObjectId('000000000000000000000009')
@@ -625,6 +746,16 @@ async function biteTranslatesOwnTags(source: string): Promise<boolean> {
   return shown.scene_tags !== mine.scene_tags
 }
 
+/** True when a member's name comes back translated, which is the leak. */
+async function biteTranslatesMemberName(source: string): Promise<boolean> {
+  const { localizeWorldTemplates: localize } = await mutatedService(source)
+  const group = groupWorld({ id: '000000000000000000000033' })
+  const { deps } = fullMapCache(groupPtMap())
+  const [shown] = await localize([group], { entry: entry('pt'), requesterId: null }, deps)
+  const members = (shown.members ?? []) as Array<Record<string, unknown>>
+  return members.some((m) => m.name === 'Mara Vell PT' || m.name === 'Ivo Brand PT')
+}
+
 type AuthoredModule = typeof import('../src/services/group-chat/authored-language')
 
 /** Import a mutated in-memory copy of the translator, so a bite runs the real code. */
@@ -702,6 +833,15 @@ async function runBites(): Promise<void> {
     'the stat keys line',
   )
   bite('the stats-only tag guard', await biteTranslatesOwnTags(tagsUnguarded))
+
+  // The member-name guard removed: the overlay also maps `name` through `shown`.
+  const namesTranslated = replaceOnce(
+    service,
+    '          next.members = template.members.map((m) => m && typeof m.role === \'string\' ? { ...m, role: shown(m.role) } : m)',
+    '          next.members = template.members.map((m) => m && typeof m.role === \'string\' ? { ...m, role: shown(m.role), ...(typeof m.name === \'string\' ? { name: shown(m.name) } : {}) } : m)',
+    'the member name guard',
+  )
+  bite('the member name guard', await biteTranslatesMemberName(namesTranslated))
 
   // splitOnFailure ignored: a truncated chunk's items are never retried alone.
   const authored = readFileSync(`${root}/src/services/group-chat/authored-language.ts`, 'utf8')
