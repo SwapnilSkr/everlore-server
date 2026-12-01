@@ -8,6 +8,7 @@ import { upsertErrorGroup } from './groups.service'
 import { normalizeError, normalizeEvent, NON_ACTION_EVENTS, type ItemContext } from './schema'
 import { triageService } from './triage.service'
 import { recordUserCountry } from './user-country.service'
+import { recordClientBuild } from '../reviewer-detection/client-build'
 import type {
   AppErrorClass,
   AppErrorDoc,
@@ -404,6 +405,11 @@ export const telemetryService = {
     // country never touches the user at all.
     if (userObjectId && country) await recordUserCountry(userObjectId, country, utcDay(now))
 
+    // The batch carries the app's version and build, so a player who never sent
+    // the request headers still records the version the unreleased-build gate
+    // reads (`reviewer-detection.md`, "The gate").
+    if (userObjectId) recordClientBuild(String(userObjectId), { version: batch.app.version, build: batch.app.build })
+
     return acceptedEvents.length + acceptedErrors.length
   },
 
@@ -420,6 +426,10 @@ export const telemetryService = {
       events().deleteMany({ user_id: uid }),
       sessions().deleteMany({ user_id: uid }),
       errors().deleteMany({ user_id: uid }),
+      // Reviewer detection: the account's version history goes with the account.
+      mongoColl.accountBuilds().deleteMany({ user_id: uid }),
+      // Reviewer detection: their open line alerts carry no one else's data.
+      mongoColl.reviewerLineAlerts().deleteMany({ user_id: uid }),
     ])
 
     // Installs are the funnel denominator, so only the ones that were linked to

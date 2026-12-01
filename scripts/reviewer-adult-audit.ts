@@ -9,13 +9,19 @@
  *      fails here. Admin reporting and the writes are the only exceptions.
  *  (b) The route itself: a review account with its toggle on, in the adult
  *      story mode, on a turn the router calls sexual, is routed normal.
+ *  (c) Reviewer detection (`everlore-docs/phases/reviewer-detection.md`,
+ *      "The gate"): `adultAllowed` also reads the unreleased-build gate, so a
+ *      read must project `client_newest` and `internal` or it cannot gate. A read
+ *      that projects the toggle and the flag but leaves those out fails here.
  *
- * Pure: no database, no network.
+ * Pure: no database, no network. The unreleased-build gate reads the public
+ * version from memory; it is null here, so this audit never exercises it — only
+ * that the projection carries the fields it needs.
  */
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { adultAllowed } from '../src/utils/adult-consent'
+import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../src/utils/adult-consent'
 import { NSFW_MODE } from '../src/utils/chat-modes'
 import { decideIntentRoute } from '../worker/lib/intent-router'
 
@@ -41,6 +47,9 @@ const ALLOWED = new Set([
   'src/schemas/user.schema.ts',
   'src/services/auth.service.ts',
   'src/services/reviewer-accounts.ts',
+  // A write, not a read: the approval-time preview and the repeated-line alert
+  // set the toggle off with the flag, exactly as the sweep does.
+  'src/services/reviewer-detection/flag.ts',
   'src/services/admin-audience.ts',
   'src/services/admin-insights.ts',
   'src/services/admin-insights-players.ts',
@@ -70,6 +79,45 @@ check('a review account in the adult mode, on a sexual turn, is routed normal', 
   assert.equal(route(reviewer, 'default'), 'sfw', 'a sexual turn')
   // The same turn for a player who switched it on still goes adult, so the check can't pass by routing nobody.
   assert.equal(route({ preferences: { nsfw_enabled: true } }, NSFW_MODE), 'nsfw')
+})
+
+/**
+ * The projection carries every field `adultAllowed` decides on. Without
+ * `client_newest` a read cannot see the build, and without `internal` the gate
+ * cannot exempt the team — either one leaves the call site silently ungated.
+ */
+check('the projection carries client_newest and internal, so the gate can read them', () => {
+  assert.deepEqual(
+    Object.keys(ADULT_CONSENT_PROJECTION).sort(),
+    ['client_newest', 'internal', 'preferences.nsfw_enabled', 'reviewer'],
+  )
+})
+
+/**
+ * Every `ADULT_CONSENT_PROJECTION` call site is a real read the gate can use. A
+ * hand-rolled projection that projects the toggle and the flag but not the build
+ * fields is exactly the bug the contract names — this catches one that forgot.
+ */
+check('no call site builds its own projection without the gate fields', () => {
+  const offenders: string[] = []
+  for (const file of [...sources(join(ROOT, 'src')), ...sources(join(ROOT, 'worker'))]) {
+    const rel = relative(ROOT, file)
+    if (ALLOWED.has(rel)) continue
+    const text = readFileSync(file, 'utf8')
+    // A `projection: { ... }` whose body names keys but does not spread
+    // ADULT_CONSENT_PROJECTION is re-inventing it by hand; it must carry the gate
+    // fields too. `$set` writes name the same dotted key and are not a projection.
+    const pattern = /projection:\s*\{[^}]*\}/gu
+    for (const match of text.matchAll(pattern)) {
+      const body = match[0]
+      if (/ADULT_CONSENT_PROJECTION/.test(body)) continue
+      const namesToggle = /preferences\.nsfw_enabled|'preferences\.nsfw_enabled'/.test(body)
+      if (!namesToggle) continue
+      if (!/client_newest/.test(body) || !/internal/.test(body)) offenders.push(rel)
+    }
+  }
+  assert.deepEqual([...new Set(offenders)], [],
+    `a projection names the toggle without ADULT_CONSENT_PROJECTION's client_newest/internal: ${[...new Set(offenders)].join(', ')}`)
 })
 
 console.log(`reviewer-adult audit: ${passed} passed, ${failures} failed`)

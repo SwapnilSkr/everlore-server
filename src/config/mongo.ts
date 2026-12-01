@@ -99,6 +99,14 @@ export const mongoColl = {
   appTriageCalls: () => coll<WithoutId<import('../services/telemetry/types').AppTriageCallDoc>>(COLLECTIONS.app_triage_calls),
   /** Written by the hourly rollup; its row shape belongs to that job (`_id` = the UTC day). */
   appDaily: () => coll<import('../services/telemetry/types').AppDailyDoc>(COLLECTIONS.app_daily),
+  /** Reviewer detection: when an account was first seen on each app version. The
+   *  natural `_id` is `<user_id>:<version>`, a string, so it is not wrapped in
+   *  `WithoutId` (which assumes an ObjectId `_id`). */
+  accountBuilds: () => coll<import('../models/reviewer-detection.model').AccountBuildDoc>(COLLECTIONS.account_builds),
+  /** Reviewer detection: what the public Play store page has shown (`_id: 'android'`). */
+  playPublic: () => coll<import('../models/reviewer-detection.model').PlayPublicDoc>(COLLECTIONS.play_public),
+  /** Reviewer detection: a player line that matches a flagged reviewer's (`_id` is a string). */
+  reviewerLineAlerts: () => coll<import('../models/reviewer-detection.model').ReviewerLineAlertDoc>(COLLECTIONS.reviewer_line_alerts),
   billingConfig: () => coll<BillingConfigDoc>(COLLECTIONS.billing_config),
   /** The Android release singleton (`_id: 'android'`). Named beside its accessor
    *  rather than in `COLLECTIONS`, which this change does not own. */

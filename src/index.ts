@@ -23,6 +23,7 @@ import { telemetryRoutes } from './routes/telemetry.routes'
 import { appReleaseRoutes } from './routes/app-release.routes'
 import { setupRedisPubSub } from './services/play-ws.service'
 import { loadCountryLookup } from './services/geo-country.service'
+import { loadPublicVersion, startPublicVersionReload } from './services/reviewer-detection/public-version'
 import { HttpError } from './utils/http-error'
 import { httpLoggerPlugin } from './plugins/http-logger.plugin'
 import { validationResponse } from './utils/validation-response'
@@ -45,6 +46,12 @@ async function main() {
   // Read once here so requests never pay for the file; a missing file only
   // disables country capture and leaves the API running.
   loadCountryLookup()
+
+  // The unreleased-build gate reads the public version from memory, so load it
+  // before the server serves a request and keep it fresh every minute. An absent
+  // or unreadable value means no gate (reviewer-detection.md, I2).
+  await loadPublicVersion()
+  startPublicVersionReload()
 
   const app = new Elysia()
     .use(cors({ origin: env.CLIENT_ORIGINS }))

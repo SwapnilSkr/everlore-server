@@ -1,6 +1,11 @@
 import { Elysia } from 'elysia'
 import { adminRelease, announce, saveRelease } from '../services/app-release.service'
 import {
+  adminPublicReleases,
+  flagPublicVersion,
+  previewPublicVersion,
+} from '../services/reviewer-detection/admin'
+import {
   adminReleaseNote,
   listReleaseNotes,
   publishReleaseNote,
@@ -25,6 +30,18 @@ export const adminReleaseRoutes = new Elysia()
 
   .post('/app-release/announce', ({ body, adminUser }: { body: unknown; adminUser?: string }) =>
     announce(body, adminUser || 'admin'))
+
+  // The approval-time flag (`everlore-docs/phases/reviewer-detection.md`,
+  // "Admin API"). The owner enters Play Console's "Released on" time, previews
+  // who used that version before it, and flags them. Same style and guard as the
+  // release routes above: full paths, no `/admin`, no guard here.
+  .get('/releases/public', () => adminPublicReleases())
+
+  .post('/releases/public/:version/preview', ({ params, body }: { params: { version: string }; body: unknown }) =>
+    previewPublicVersion(params.version, body))
+
+  .post('/releases/public/:version/flag', ({ params, body, adminUser }: { params: { version: string }; body: unknown; adminUser?: string }) =>
+    flagPublicVersion(params.version, body, adminUser || 'admin'))
 
   .get('/release-notes', () => listReleaseNotes())
 

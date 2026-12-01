@@ -3,6 +3,14 @@ import type { ObjectId } from 'mongodb'
 export type UserTier = 'free' | 'premium' | 'creator'
 export type UserAccountStatus = 'active' | 'banned'
 
+/** The newest app version an account used, as the unreleased-build gate reads it. */
+export interface ClientNewest {
+  version: string
+  build: number
+  /** When the server last recorded it; older than 7 days means it may be replaced. */
+  at: Date
+}
+
 export type PlayerGender = 'male' | 'female' | 'non_binary'
 
 export interface UserPreferences {
@@ -115,7 +123,12 @@ export interface UserDoc {
    * The flag is sticky: nothing in the codebase removes it.
    */
   reviewer?: true
-  reviewer_reason?: 'review_phone' | 'number_name'
+  /**
+   * Why the account is a reviewer's. `unreleased_build` and `manual` come from
+   * reviewer detection (`everlore-docs/phases/reviewer-detection.md`): an owner-
+   * confirmed flag from the approval-time preview or a repeated-line alert.
+   */
+  reviewer_reason?: 'review_phone' | 'number_name' | 'unreleased_build' | 'manual'
   reviewer_at?: Date
   /**
    * The team's own accounts: the owner's logins, the official account and test
@@ -141,6 +154,14 @@ export interface UserDoc {
   country_hint?: { code: string; source: 'locale' | 'phone' }
   /** UTC day the hint pass last looked at this account; keeps it once a day. */
   country_hint_day?: string
+  /**
+   * The newest app version this account used in the last 7 days
+   * (`everlore-docs/phases/reviewer-detection.md`, "Data"). Written only by the
+   * server, from the `X-Everlore-Version`/`X-Everlore-Build` request headers and
+   * from telemetry batches, and read by the unreleased-build gate. Absent when
+   * never seen on a valid version — never written as `null`.
+   */
+  client_newest?: ClientNewest
   last_active_at?: Date
   /**
    * ISO 3166-1 alpha-2 country the player was last seen from, derived offline

@@ -6,6 +6,11 @@ import { AdminSetTierBody, AdminSetUserStatusBody } from '../schemas/user.schema
 import { adminController } from '../controllers/admin.controller'
 import { requireAdmin } from '../middleware/admin-auth'
 import {
+  dismissReviewerAlert,
+  flagReviewerAlert,
+  listReviewerAlerts,
+} from '../services/reviewer-detection/alerts'
+import {
   AdminReportQuery,
   AdminResolveReportBody,
   AdminWorldModerationBody,
@@ -84,6 +89,16 @@ export const adminRoutes = new Elysia({ prefix: '/admin' })
   // Releases and What's new (update-nudge.md); unprefixed and unguarded on
   // purpose, like the analytics routes, because this guard covers them.
   .use(adminReleaseRoutes)
+
+  // Repeated-reviewer-line alerts (`everlore-docs/phases/reviewer-detection.md`,
+  // "Repeated-line alert"). Read the open ones, then flag or dismiss each — the
+  // flag is the only write, and it is the owner's click.
+  .get('/reviewer-alerts', ({ query }: { query: { status?: string } }) =>
+    listReviewerAlerts(query.status))
+  .post('/reviewer-alerts/:id/flag', ({ params, adminUser }: { params: { id: string }; adminUser?: string }) =>
+    flagReviewerAlert(params.id, adminUser || 'admin'))
+  .post('/reviewer-alerts/:id/dismiss', ({ params, adminUser }: { params: { id: string }; adminUser?: string }) =>
+    dismissReviewerAlert(params.id, adminUser || 'admin'))
 
   .get('/metrics', (ctx) => adminController.metrics(ctx), {
     query: t.Composite([t.Object({ days: t.Optional(t.String()) }), AccountQuery]),

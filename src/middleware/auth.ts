@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import { jwt } from '@elysiajs/jwt'
 import { env } from '../config/env'
 import { recordLastActive } from '../services/last-active.service'
+import { recordClientBuild, parseClientHeader, VERSION_HEADER, BUILD_HEADER } from '../services/reviewer-detection/client-build'
 import { authService } from '../services/auth.service'
 
 export interface AuthUser {
@@ -50,6 +51,11 @@ export const authPlugin = new Elysia({ name: 'auth-plugin' })
       guestRequestLease = { id: user.id, lease }
     }
     recordLastActive(user.id)
+    // The app carries its version and build on every request; an authenticated
+    // one records them for the unreleased-build gate (reviewer-detection.md).
+    // Invalid or missing headers are ignored, never rejected.
+    const client = parseClientHeader(headers[VERSION_HEADER], headers[BUILD_HEADER])
+    if (client) recordClientBuild(user.id, client)
     return { user: { ...user, tier: live.tier }, guestRequestLease }
   })
   .onAfterResponse({ as: 'global' }, async ({ guestRequestLease }) => {

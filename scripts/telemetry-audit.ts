@@ -52,6 +52,9 @@ const COLL_NAMES = [
   'app_error_groups',
   'app_error_counters',
   'app_daily',
+  // Reviewer detection: the batch's app version, purged with the account.
+  'account_builds',
+  'reviewer_line_alerts',
 ] as const
 type CollName = (typeof COLL_NAMES)[number]
 
@@ -63,6 +66,8 @@ const store: Record<CollName, Doc[]> = {
   app_error_groups: [],
   app_error_counters: [],
   app_daily: [],
+  account_builds: [],
+  reviewer_line_alerts: [],
 }
 
 /** §6: the only unique keys in the telemetry collections. */
@@ -343,6 +348,9 @@ mock.module('../src/config/mongo', () => ({
     appErrorGroups: () => fakeColl('app_error_groups'),
     appErrorCounters: () => fakeColl('app_error_counters'),
     appDaily: () => fakeColl('app_daily'),
+    // Reviewer detection writes the batch's app version and purges on deletion.
+    accountBuilds: () => fakeColl('account_builds'),
+    reviewerLineAlerts: () => fakeColl('reviewer_line_alerts'),
   },
 }))
 

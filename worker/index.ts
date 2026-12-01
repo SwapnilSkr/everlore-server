@@ -18,6 +18,7 @@ import { billingService } from '../src/services/billing.service'
 import { startKeepWarm } from '../src/services/keep-warm'
 import { warmTokenEncoder } from '../src/utils/token-counter'
 import { startVectorFreshnessFloorRecovery } from '../src/services/vector-store'
+import { loadPublicVersion, startPublicVersionReload } from '../src/services/reviewer-detection/public-version'
 
 /** Billing must never turn an already-visible story result into a worker error.
  * These mutations are idempotent ledger writes, so a later repair can safely
@@ -69,6 +70,12 @@ async function main() {
 
   // Warm the NSFW routing lexicon from Mongo (falls back to built-ins if unseeded).
   await loadNsfwLexicon(true)
+
+  // The unreleased-build gate reads the public version from memory, so the
+  // worker loads it before it processes a turn and keeps it fresh every minute.
+  // A missing or unreadable value simply means no gate (reviewer-detection.md, I2).
+  await loadPublicVersion()
+  startPublicVersionReload()
 
   const connection = getQueueRedisClient()
 
@@ -219,6 +226,20 @@ async function main() {
   await maintenanceQueue.add('app-update-rounds', { task: 'app-update-rounds' }, {
     repeat: { pattern: '0 * * * *' },
     priority: 35,
+    removeOnComplete: QUEUE_RETENTION.maintenance.removeOnComplete,
+    removeOnFail: QUEUE_RETENTION.maintenance.removeOnFail,
+  })
+  // Reviewer detection: what version is public on the store page (the gate reads
+  // it), and repeated reviewer lines (an alert, never an automatic flag).
+  await maintenanceQueue.add('reviewer-store-check', { task: 'reviewer-store-check' }, {
+    repeat: { pattern: '*/10 * * * *' },
+    priority: 40,
+    removeOnComplete: QUEUE_RETENTION.maintenance.removeOnComplete,
+    removeOnFail: QUEUE_RETENTION.maintenance.removeOnFail,
+  })
+  await maintenanceQueue.add('reviewer-line-alerts', { task: 'reviewer-line-alerts' }, {
+    repeat: { pattern: '*/10 * * * *' },
+    priority: 40,
     removeOnComplete: QUEUE_RETENTION.maintenance.removeOnComplete,
     removeOnFail: QUEUE_RETENTION.maintenance.removeOnFail,
   })

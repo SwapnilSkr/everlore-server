@@ -28,7 +28,13 @@ import { log } from '../utils/logger'
  * `false`.
  */
 
-export type ReviewerReason = 'review_phone' | 'number_name'
+/**
+ * Why an account is flagged. The first two are the structural rules below; the
+ * other two are owner-confirmed flags from reviewer detection
+ * (`everlore-docs/phases/reviewer-detection.md`): `unreleased_build` from the
+ * approval-time preview, `manual` from a repeated-line alert or a hand flag.
+ */
+export type ReviewerReason = 'review_phone' | 'number_name' | 'unreleased_build' | 'manual'
 export type ReviewersMode = 'exclude' | 'include' | 'only'
 export type ReviewerScope = { userIds: ObjectId[]; installIds: string[] }
 

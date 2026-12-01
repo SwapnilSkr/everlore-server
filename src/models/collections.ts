@@ -50,6 +50,9 @@ export const COLLECTIONS = {
   app_error_counters: 'app_error_counters',
   app_triage_calls: 'app_triage_calls',
   app_daily: 'app_daily',
+  account_builds: 'account_builds',
+  play_public: 'play_public',
+  reviewer_line_alerts: 'reviewer_line_alerts',
 } as const
 
 export type CollectionName = (typeof COLLECTIONS)[keyof typeof COLLECTIONS]

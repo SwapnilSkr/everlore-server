@@ -678,6 +678,31 @@ export const EVERLORE_INDEXES: EverloreIndexDef[] = [
     key: { at: 1 },
     options: { name: "ttl_app_triage_calls_90d", expireAfterSeconds: 60 * 60 * 24 * 90 },
   },
+  // Reviewer detection (`reviewer-detection.md`): the approval-time preview reads
+  // "who was first seen on this version before that time", and the purge and the
+  // gate read by account. `reviewer_line_alerts` opens on status, newest first.
+  {
+    collection: COLLECTIONS.account_builds,
+    key: { version: 1, first_at: 1 },
+    options: { name: "idx_account_builds_version_first_at" },
+  },
+  {
+    collection: COLLECTIONS.account_builds,
+    key: { user_id: 1 },
+    options: { name: "idx_account_builds_user" },
+  },
+  {
+    collection: COLLECTIONS.reviewer_line_alerts,
+    key: { status: 1, at: -1 },
+    options: { name: 'idx_reviewer_line_alerts_status_at' },
+  },
+  // "How many other accounts sent this exact line" is a distinct() by hash, so
+  // it never scans the line itself.
+  {
+    collection: COLLECTIONS.reviewer_line_alerts,
+    key: { line_hash: 1 },
+    options: { name: 'idx_reviewer_line_alerts_line_hash' },
+  },
 ]
 
 /**

@@ -168,6 +168,20 @@ export async function maintenanceProcessor(job: Job) {
       return sendDueRounds()
     }
 
+    // Reviewer detection (`reviewer-detection.md`). The store page is what says
+    // which version is public — Play's API lists a release while it is still in
+    // review — and the repeated-line alert is a console alert for the owner, never
+    // an automatic flag.
+    case 'reviewer-store-check': {
+      const { checkPublicVersion } = await import('../../src/services/reviewer-detection/store-check')
+      return checkPublicVersion()
+    }
+
+    case 'reviewer-line-alerts': {
+      const { raiseReviewerLineAlerts } = await import('../../src/services/reviewer-detection/alerts')
+      return raiseReviewerLineAlerts()
+    }
+
     // A "what's new" push held for a phone's morning. The in-app rows went out
     // at publish time; this is only the notification.
     case 'whats-new-held': {

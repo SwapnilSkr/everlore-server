@@ -7,6 +7,9 @@
  * "what's new". There is exactly one, at `_id: 'android'`.
  *
  * No document means no nudge at all: the app reads zero for both builds.
+ *
+ * The public store page's version lives in `play_public`, never here
+ * (`everlore-docs/phases/reviewer-detection.md`).
  */
 export const APP_RELEASE_COLLECTION = 'app_release'
 

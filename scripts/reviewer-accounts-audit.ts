@@ -601,7 +601,7 @@ try {
     assert.equal(adultAllowed({ reviewer: true, preferences: { nsfw_enabled: true } }), false)
     assert.equal(adultAllowed({ preferences: { nsfw_enabled: false } }), false)
     assert.equal(adultAllowed(null), false)
-    assert.deepEqual(Object.keys(ADULT_CONSENT_PROJECTION).sort(), ['preferences.nsfw_enabled', 'reviewer'])
+    assert.deepEqual(Object.keys(ADULT_CONSENT_PROJECTION).sort(), ['client_newest', 'internal', 'preferences.nsfw_enabled', 'reviewer'])
   })
 
   await check('a later normal rename keeps the flag and its first date', async () => {
