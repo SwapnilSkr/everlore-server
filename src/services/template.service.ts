@@ -22,6 +22,7 @@ import { extractTemplateCast } from '../../worker/lib/template-cast-extractor'
 import { FIELD_LIMITS } from '../schemas/template.schema'
 import { moderationService } from './moderation.service'
 import { searchTemplateIds } from './world-language.service'
+import { escapeRegExp } from '../utils/name-match'
 import type { ReplyLanguageEntry } from '../utils/reply-language'
 import { log } from '../utils/logger'
 import { hasMeaningfulWorldEdit, publishReviewUpdate } from '../utils/world-review'
@@ -687,9 +688,12 @@ export const templateService = {
     // discovery filter's own $or.
     const clauses: Record<string, unknown>[] = []
     if (search) {
+      // The player's words are literal: a "(" or "+" is a character, not a
+      // pattern, so a stray bracket can never fail the search.
+      const literal = escapeRegExp(search)
       const matches: Record<string, unknown>[] = [
-        { title: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
+        { title: { $regex: literal, $options: 'i' } },
+        { description: { $regex: literal, $options: 'i' } },
       ]
       if (filters.searchLanguage) {
         const ids = await searchTemplateIds(filters.searchLanguage, search)

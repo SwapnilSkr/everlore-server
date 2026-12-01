@@ -460,6 +460,20 @@ check('(n) the search widens only inside a searchLanguage guard, and the control
   searchLanguageWiring(templateServiceSource, controller)
 })
 
+// ── (o) the English search treats the player's words literally ─────────────
+/** The search block must build its $regex from the escaped term only. */
+function literalSearch(serviceSource: string) {
+  const listPublished = section(serviceSource, 'async listPublished(', 'async forYouPage(')
+  const searchBlock = section(listPublished, 'if (search) {', 'if (filters.kind)')
+  assert.ok(searchBlock.includes('const literal = escapeRegExp(search)'), 'the term must be escaped')
+  assert.ok(!searchBlock.includes('$regex: search'), 'no $regex may take the raw term')
+  assert.equal((searchBlock.match(/\$regex: literal/g) ?? []).length, 2, 'title and description use the escaped term')
+}
+
+check('(o) a bracket or plus in a search is literal, never a pattern (no 500 on "(")', () => {
+  literalSearch(templateServiceSource)
+})
+
 // ── bites: each rule, removed, must make its check fail ────────────────────
 function replaceOnce(source: string, from: string, to: string, label: string): string {
   const parts = source.split(from)
@@ -597,6 +611,10 @@ async function runBites(): Promise<void> {
   // The searchLanguage guard removed: the $in clause widens every search.
   const noGuard = replaceOnce(templateServiceSource, 'if (filters.searchLanguage) {', 'if (true) {', 'the searchLanguage guard')
   bite('the searchLanguage guard', throwsLike(() => searchLanguageWiring(noGuard, controller)))
+
+  // The escape removed: a raw "(" reaches Mongo again.
+  const rawTerm = replaceOnce(templateServiceSource, "{ title: { $regex: literal, $options: 'i' } },", "{ title: { $regex: search, $options: 'i' } },", 'the literal search')
+  bite('the literal search', throwsLike(() => literalSearch(rawTerm)))
 }
 
 if (process.argv.includes('--bites')) await runBites()
