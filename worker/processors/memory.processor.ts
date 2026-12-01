@@ -15,6 +15,7 @@ import { embed, callLLM, AI_MODELS } from '../../src/ai'
 import { randomUUID } from 'crypto'
 import { getRedisClient } from '../../src/config/redis'
 import { idString, parseObjectId } from '../../src/utils/mongo-id'
+import { NAME_END, NAME_START } from '../../src/utils/name-match'
 import { liveInstanceExists } from '../../src/utils/live-instance'
 import { entityGraphService, normalizeEntityName } from '../../src/services/entity-graph.service'
 import { locationService } from '../../src/services/location.service'
@@ -169,7 +170,7 @@ function normalizePlayerFactAttribution(params: {
   if (!isSentient || !protagonistName || !hasFirstPersonPlayerFact(playerInput)) return
   const protagNorm = normalizeEntityName(protagonistName)
   if (!protagNorm || !Array.isArray(extracted.memories)) return
-  const protagRe = new RegExp(`\\b${escapeRegExp(protagonistName)}\\b`, 'gi')
+  const protagRe = new RegExp(`${NAME_START}${escapeRegExp(protagonistName)}${NAME_END}`, 'gi')
   for (const mem of extracted.memories) {
     const names = [
       ...cleanNameList(mem.subjects),

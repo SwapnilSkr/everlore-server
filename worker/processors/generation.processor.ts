@@ -27,6 +27,7 @@ import { storyPlayerGender } from '../../src/models/player-gender'
 import { lengthMaxTokens } from '../../src/utils/narrative-styles'
 import { NSFW_MODE } from '../../src/utils/chat-modes'
 import { parsePlayerInput } from '../../src/utils/player-input-parser'
+import { NAME_END, NAME_START } from '../../src/utils/name-match'
 import { applyStateMutations, applyFlagMutations } from '../../src/utils/state-mutator'
 import { countTokens } from '../../src/utils/token-counter'
 import { normalizeNarrationMarkers, validateProseHygiene } from '../../src/utils/prose-hygiene'
@@ -151,7 +152,7 @@ function openingCharacterName(events: any[], names: string[]): string | null {
     .replace(/^[\s*_]+/, '')
   for (const name of names) {
     if (!name) continue
-    const re = new RegExp(`^${escapeRegExp(name)}(?:\\b|'s\\b)`, 'i')
+    const re = new RegExp(`^${escapeRegExp(name)}(?:${NAME_END}|'s${NAME_END})`, 'i')
     if (re.test(text)) return name
   }
   return null
@@ -1903,14 +1904,14 @@ ${
     }
     if (deceasedThisTurn.size) {
       filterPairs((text) =>
-        !deltas.some((delta) => new RegExp(`\\b${escapeRegExp(delta.name)}\\b`, 'i').test(text)),
+        !deltas.some((delta) => new RegExp(`${NAME_START}${escapeRegExp(delta.name)}${NAME_END}`, 'i').test(text)),
       )
     }
     // Choices come solely from the schema-enforced choice metadata pass. The
     // prose narrator never controls their wire format or their visibility.
     if (blockedLifeStateKeys.size) {
       filterPairs((text) =>
-        !blockedLifeStateNames.some((name) => name && new RegExp(`\\b${escapeRegExp(name)}\\b`, 'i').test(text)),
+        !blockedLifeStateNames.some((name) => name && new RegExp(`${NAME_START}${escapeRegExp(name)}${NAME_END}`, 'i').test(text)),
       )
     }
     // Audit + REPAIR ungrounded choices (fabricated/wrong-perspective kin, reified

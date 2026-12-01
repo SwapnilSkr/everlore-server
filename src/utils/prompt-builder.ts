@@ -8,6 +8,7 @@ import {
   narrationToneLabel,
 } from './narration-tones'
 import { parsePlayerInput } from './player-input-parser'
+import { NAME_END } from './name-match'
 import { witnessOf } from './witness'
 import { groupReplyLanguageRule, replyLanguageRule, type ReplyLanguageEntry } from './reply-language'
 import { CHOICE_TAIL_INSTRUCTION } from '../../worker/lib/choice-tail'
@@ -138,7 +139,7 @@ function openingCharacterName(recentEvents: any[], names: string[]): string | nu
     .replace(/^[\s*_]+/, '')
   for (const name of names) {
     if (!name) continue
-    const re = new RegExp(`^${escapeRegExp(name)}(?:\\b|'s\\b)`, 'i')
+    const re = new RegExp(`^${escapeRegExp(name)}(?:${NAME_END}|'s${NAME_END})`, 'i')
     if (re.test(text)) return name
   }
   return null

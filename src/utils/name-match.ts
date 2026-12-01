@@ -34,3 +34,13 @@ export function nameRegex(name: string, flags = 'i'): RegExp {
     flags.includes('u') ? flags : `${flags}u`,
   )
 }
+
+/**
+ * For regexes built WITHOUT the `u` flag (most of the worker's). The same
+ * boundary as `\b` for English text, but accented Latin letters (À-ɏ) count as
+ * letters, so "José" ends where `\b` would end "Jose". Splice these directly
+ * before and after an escaped name: `${NAME_START}${escaped}${NAME_END}`.
+ */
+const LATIN_WORD_CLASS = 'A-Za-z0-9_\\u00C0-\\u024F'
+export const NAME_START = `(?<![${LATIN_WORD_CLASS}])`
+export const NAME_END = `(?![${LATIN_WORD_CLASS}])`

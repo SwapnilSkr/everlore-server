@@ -24,6 +24,7 @@ import type { CharacterCodexDelta } from './character-codex.service'
 import type { ReplayVariantProjection, WorldEventDoc } from '../models/world-event.model'
 import { effectivePlayerGender, storyPlayerGender, type EffectivePlayerGender } from '../models/player-gender'
 import { parsePlayerInput } from '../utils/player-input-parser'
+import { NAME_END } from '../utils/name-match'
 import { playerTextOf, previousTurnFor, storedWitness, witnessGlossary, witnessOf, type ChoiceEnglish } from '../utils/witness'
 import { recordAnomaly } from '../utils/record-anomaly'
 import { replayWitnessFields, runTurnWitness, witnessEventFields, type TurnWitnessOutcome } from '../../worker/lib/turn-witness'
@@ -143,7 +144,7 @@ function openingCharacterName(recentEvents: any[], names: string[]): string | nu
     .replace(/^[\s*_]+/, '')
   for (const name of names) {
     if (!name) continue
-    const re = new RegExp(`^${escapeRegExp(name)}(?:\\b|'s\\b)`, 'i')
+    const re = new RegExp(`^${escapeRegExp(name)}(?:${NAME_END}|'s${NAME_END})`, 'i')
     if (re.test(text)) return name
   }
   return null
