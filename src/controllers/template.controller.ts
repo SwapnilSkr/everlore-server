@@ -119,7 +119,7 @@ export const templateController = {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     await requireIdentity(user.id)
     if (!canForge(user)) {
-      throw new HttpError(403, 'Forging needs a Premium or Creator membership.')
+      throw new HttpError(403, 'Forging needs a Premium or Creator membership.', { code: 'forge_needs_membership' })
     }
     const rl = await rateLimit(user.id, 'image_generate')
     if (!rl.allowed) {
@@ -151,7 +151,7 @@ export const templateController = {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     await requireIdentity(user.id)
     if (!canForge(user)) {
-      throw new HttpError(403, 'Forging needs a Premium or Creator membership.')
+      throw new HttpError(403, 'Forging needs a Premium or Creator membership.', { code: 'forge_needs_membership' })
     }
     const rl = await rateLimit(user.id, 'image_upload')
     if (!rl.allowed) {
@@ -179,7 +179,7 @@ export const templateController = {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     await requireIdentity(user.id)
     if (!canForge(user)) {
-      throw new HttpError(403, 'Forging needs a Premium or Creator membership.')
+      throw new HttpError(403, 'Forging needs a Premium or Creator membership.', { code: 'forge_needs_membership' })
     }
     const rl = await rateLimit(user.id, 'autofill')
     if (!rl.allowed) {
@@ -222,7 +222,7 @@ export const templateController = {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     await requireIdentity(user.id)
     if (!canForge(user)) {
-      throw new HttpError(403, 'Forging needs a Premium or Creator membership.')
+      throw new HttpError(403, 'Forging needs a Premium or Creator membership.', { code: 'forge_needs_membership' })
     }
     const names = new Set<string>()
     for (const person of body.people) {
@@ -275,7 +275,7 @@ export const templateController = {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     await requireIdentity(user.id)
     if (!canForge(user)) {
-      throw new HttpError(403, 'Forging needs a Premium or Creator membership.')
+      throw new HttpError(403, 'Forging needs a Premium or Creator membership.', { code: 'forge_needs_membership' })
     }
     // Loaded lazily, for the same reason as the draft: audits that stub `src/ai`
     // or the env load this controller, and the face service loads the media
@@ -328,7 +328,7 @@ export const templateController = {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     await requireIdentity(user.id)
     if (!canForge(user)) {
-      throw new HttpError(403, 'Forging needs a Premium or Creator membership.')
+      throw new HttpError(403, 'Forging needs a Premium or Creator membership.', { code: 'forge_needs_membership' })
     }
     // Check the budget WITHOUT consuming it, so a create that fails validation
     // (or anything downstream) doesn't burn one of the day's slots.
@@ -337,7 +337,7 @@ export const templateController = {
       throw new HttpError(
         429,
         'The forge needs rest. Try again later.',
-        { retryAfter: rl.retryAfter ?? null, remaining: 0 },
+        { code: 'forge_rate_limited', retryAfter: rl.retryAfter ?? null, remaining: 0 },
       )
     }
     const template = await templateService.create(user.id, body)

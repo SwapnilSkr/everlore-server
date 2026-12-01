@@ -240,7 +240,7 @@ export const billingService = {
     // already serializes story requests per instance, while forge calls are
     // rate-limited. This balance check is followed by a unique idempotency write.
     const balance = await balanceFor(playerOid)
-    if (!promo && balance < cost) throw new HttpError(402, 'Not enough Story Ink')
+    if (!promo && balance < cost) throw new HttpError(402, 'Not enough Story Ink', { code: 'insufficient_ink' })
     try {
       await ledger().insertOne({
         _id: new ObjectId(),

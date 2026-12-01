@@ -7,6 +7,7 @@ import { idString, parseObjectId } from '../utils/mongo-id'
 import { phoneVerifyError, sendPhoneOtp, verifyPhoneOtp } from '../providers/auth.provider'
 import { verifyFirebaseIdToken } from '../providers/firebase-auth.provider'
 import { canForge } from '../utils/can-forge'
+import { isReplyLanguageSetting, replyLanguageOptions } from '../utils/reply-language'
 import { reviewerReason } from './reviewer-accounts'
 import { guestService, usernameFromSeed } from './guest.service'
 
@@ -28,6 +29,7 @@ export const PREFERENCE_UPDATE_KEYS = [
   'interests',
   'guide_progress',
   'guide_opt_out',
+  'reply_language',
 ] as const
 
 export function defaultUserPreferences(): UserDoc['preferences'] {
@@ -73,6 +75,8 @@ export const authService = {
       can_forge: !user.guest && canForge(user),
       ...(user.age_confirmed_at ? { age_confirmed_at: user.age_confirmed_at.toISOString() } : {}),
       preferences: user.preferences,
+      // The app's Story language row: empty hides it, otherwise English first.
+      reply_languages: replyLanguageOptions(),
       token_balance: user.token_balance,
     }
   },
@@ -231,6 +235,10 @@ export const authService = {
   async updatePreferences(userId: string, body: Record<string, unknown>) {
     const unknown = Object.keys(body).filter(key => !(PREFERENCE_UPDATE_KEYS as readonly string[]).includes(key))
     if (unknown.length) throw new HttpError(400, 'That setting could not be changed.')
+    // Only English or a language this server offers (`REPLY_LANGUAGES`).
+    if ('reply_language' in body && !isReplyLanguageSetting(body.reply_language)) {
+      throw new HttpError(400, 'That setting could not be changed.', { code: 'invalid_reply_language' })
+    }
     const user = await this.getUserById(userId)
     if (body.nsfw_enabled === true && !user.age_confirmed_at && body.age_confirmed !== true) {
       throw new HttpError(400, "Please confirm you're 18 or older to allow mature themes.", { code: 'age_confirmation_required' })

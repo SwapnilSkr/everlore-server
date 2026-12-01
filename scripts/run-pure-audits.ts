@@ -79,6 +79,7 @@ const PURE_AUDITS = [
   'scripts/world-warm-audit.ts',
   'scripts/player-gender-audit.ts',
   'scripts/name-match-audit.ts',
+  'scripts/app-error-codes-audit.ts',
 ] as const
 
 const { scripts } = await Bun.file(new URL('../package.json', import.meta.url)).json() as { scripts: Record<string, string> }

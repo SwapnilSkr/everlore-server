@@ -954,7 +954,7 @@ await check('updatePreferences takes only the keys the app sends and the server 
 })
 await check('the allowed preference keys are the ones the app and the server actually use', () => {
   assert.deepEqual([...PREFERENCE_UPDATE_KEYS].sort(), [
-    'age_confirmed', 'gender', 'group_notifications', 'guide_opt_out', 'guide_progress', 'interests', 'nsfw_enabled', 'player_name',
+    'age_confirmed', 'gender', 'group_notifications', 'guide_opt_out', 'guide_progress', 'interests', 'nsfw_enabled', 'player_name', 'reply_language',
   ])
   assert.deepEqual([...PREFERENCE_UPDATE_KEYS].sort(), Object.keys(UpdatePreferencesBody.properties).sort(),
     'the route schema and the allowlist are the same set')

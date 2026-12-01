@@ -56,6 +56,7 @@ export const UpdatePreferencesBody = t.Object({
   interests: t.Optional(t.Array(t.String())),
   guide_progress: t.Optional(t.Record(t.String(), GuideFlowProgressBody)),
   guide_opt_out: t.Optional(t.Boolean()),
+  reply_language: t.Optional(t.String({ minLength: 2, maxLength: 12 })),
 })
 
 /** Body for admin tier updates. Guarded by env-backed admin auth. */
