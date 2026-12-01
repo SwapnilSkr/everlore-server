@@ -6,6 +6,7 @@ import { allowedGroupMemories, deriveGroupAudience, groupMemoryMayMerge, withGro
 import { ensureGroupWitness } from '../../src/services/group-chat/witness'
 import { effectiveGroupReplyLanguage } from '../../src/utils/reply-language'
 import { log } from '../../src/utils/logger'
+import { warmArchiveTexts } from '../../src/services/archive-language.service'
 import { runBackgroundLLMTrace } from '../../src/services/llm-trace.service'
 import { ObjectId } from 'mongodb'
 import { Job } from 'bullmq'
@@ -1044,6 +1045,10 @@ async function memoryWork(job: Job, group?: GroupMemoryBatch) {
       importance: m.importance,
     })),
   }))
+
+  // A solo save's new memories are shown in its own language on the next open;
+  // the fill runs in the background so curation never waits on a translation.
+  if (!group && newMemories.length) void warmArchiveTexts(String(instanceId), newMemories.map((m) => m.text))
 
   return { memoriesCreated: newMemories.length, threadsResolved, ...(group ? { invalidCitations, invalidAtoms, invalidAudiences, duplicates, ...groupClosures } : {}) }
 }
