@@ -52,6 +52,8 @@ export interface PublicVersionEntry {
   /** Play Console's "Released on", entered by the owner. */
   approved_at?: Date
   approved_by?: string
+  /** Last approval-reminder email sent for this version (server clock). */
+  reminded_at?: Date
   /** Accounts flagged from this version's preview. */
   flagged?: number
 }

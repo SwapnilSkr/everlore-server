@@ -2,6 +2,7 @@ import { mongoColl } from '../../config/mongo'
 import { log } from '../../utils/logger'
 import { compareVersions } from './gate'
 import { parseStoreVersion } from './store-page'
+import { sendApprovalReminders } from './approval-reminder'
 
 /**
  * The store-page job (`everlore-docs/phases/reviewer-detection.md`, "Store page").
@@ -89,6 +90,7 @@ export async function checkPublicVersion(now: Date = new Date()): Promise<
       { $set: { public_checked_at: now }, $unset: { public_failing_since: '' } },
       { upsert: true },
     )
+    await sendApprovalReminders(now).catch((error) => log.warn('reviewer_detection.reminder_error', { error: error instanceof Error ? error.message : String(error) }))
     return { checked: true, version: stored, changed: false }
   }
 
@@ -106,5 +108,6 @@ export async function checkPublicVersion(now: Date = new Date()): Promise<
     { upsert: true },
   )
   log.info('reviewer_detection.store_checked', { version: parsed, changed: !seen })
+  await sendApprovalReminders(now).catch((error) => log.warn('reviewer_detection.reminder_error', { error: error instanceof Error ? error.message : String(error) }))
   return { checked: true, version: parsed, changed: !seen }
 }

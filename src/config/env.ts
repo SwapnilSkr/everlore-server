@@ -70,6 +70,9 @@ const optionalEnvVars = {
    */
   REVIEW_DEMO_PHONE: '',
   REVIEW_DEMO_OTP: '',
+  RESEND_API_KEY: '',
+  RESEND_FROM: '',
+  APPROVAL_REMINDER_TO: '',
   // ── Cheap-LLM signal flags (default OFF — both fall back to today's behavior) ──
   // Cheap aux model used by the optional re-rank / borderline-intent passes.
   // Keep this NON-Claude (cost). gpt-4o-mini routes through OpenRouter.
@@ -213,6 +216,9 @@ export interface Env {
   DISABLE_OTP_RATE_LIMIT: boolean
   REVIEW_DEMO_PHONE: string
   REVIEW_DEMO_OTP: string
+  RESEND_API_KEY: string
+  RESEND_FROM: string
+  APPROVAL_REMINDER_TO: string
   CHEAP_RANK_MODEL: string
   RAG_RERANK_ENABLED: boolean
   EMBED_HEDGE_MS: number
@@ -403,6 +409,9 @@ function loadEnv(): Env {
     DISABLE_OTP_RATE_LIMIT: process.env.DISABLE_OTP_RATE_LIMIT === 'true',
     REVIEW_DEMO_PHONE: process.env.REVIEW_DEMO_PHONE || optionalEnvVars.REVIEW_DEMO_PHONE,
     REVIEW_DEMO_OTP: process.env.REVIEW_DEMO_OTP || optionalEnvVars.REVIEW_DEMO_OTP,
+    RESEND_API_KEY: process.env.RESEND_API_KEY || optionalEnvVars.RESEND_API_KEY,
+    RESEND_FROM: process.env.RESEND_FROM || optionalEnvVars.RESEND_FROM,
+    APPROVAL_REMINDER_TO: process.env.APPROVAL_REMINDER_TO || optionalEnvVars.APPROVAL_REMINDER_TO,
     CHEAP_RANK_MODEL: process.env.CHEAP_RANK_MODEL || optionalEnvVars.CHEAP_RANK_MODEL,
     RAG_RERANK_ENABLED: process.env.RAG_RERANK_ENABLED === 'true',
     EMBED_HEDGE_MS: Number(process.env.EMBED_HEDGE_MS || optionalEnvVars.EMBED_HEDGE_MS),

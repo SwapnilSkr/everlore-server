@@ -12,7 +12,8 @@
  *      never it), refuses two answers, and refuses none;
  *   4. the preview excludes anyone first seen at/after approval and anyone
  *      internal or already flagged, and refuses a time after first-seen (I3, I4);
- *   5. line matching is whole-line after normalization (I6), never a word test.
+ *   5. line matching is whole-line after normalization (I6), never a word test;
+ *   6. the approval reminder is due only while the time is missing, at most once a day.
  *
  * Every check is shown to bite: `--bites` mutates one rule at a time, expects
  * that named check to fail, restores the file, and re-runs the audit green.
@@ -24,6 +25,7 @@ import { compareVersions, gated } from '../src/services/reviewer-detection/gate'
 import { parseStoreVersion } from '../src/services/reviewer-detection/store-page'
 import { selectPreview, validateApprovedAt } from '../src/services/reviewer-detection/preview'
 import { normalizeLine, buildKnownLines, matchesKnownLine } from '../src/services/reviewer-detection/lines'
+import { remindersDue, reminderEmail } from '../src/services/reviewer-detection/approval-reminder'
 
 const REPO = join(import.meta.dir, '..')
 
@@ -172,6 +174,23 @@ async function runAudit(): Promise<void> {
     assert.equal(known.has('eight888'), true, '8 characters is kept')
   })
 
+  check('reminder: a version with no approval time and no reminder is due', () => {
+    const now = new Date('2026-12-02T10:00:00Z')
+    assert.deepEqual(remindersDue([{ version: '1.0.17', first_seen_at: now }], now), ['1.0.17'])
+  })
+  check('reminder: an approved version is never due', () => {
+    const now = new Date('2026-12-02T10:00:00Z')
+    assert.deepEqual(remindersDue([{ version: '1.0.16', first_seen_at: now, approved_at: now }], now), [])
+  })
+  check('reminder: repeats only after a full day', () => {
+    const now = new Date('2026-12-02T10:00:00Z')
+    const hourAgo = new Date(now.getTime() - 3_600_000)
+    const dayAgo = new Date(now.getTime() - 86_400_000)
+    assert.deepEqual(remindersDue([{ version: '1.0.17', first_seen_at: dayAgo, reminded_at: hourAgo }], now), [])
+    assert.deepEqual(remindersDue([{ version: '1.0.17', first_seen_at: dayAgo, reminded_at: dayAgo }], now), ['1.0.17'])
+    assert.match(reminderEmail('1.0.17').subject, /1\.0\.17/)
+  })
+
   console.log(`\nreviewer-detection audit: ${passed} passed, ${failures} failed`)
   process.exitCode = failures === 0 ? 0 : 1
 }
@@ -184,6 +203,7 @@ const GATE = 'src/services/reviewer-detection/gate.ts'
 const STORE = 'src/services/reviewer-detection/store-page.ts'
 const PREVIEW = 'src/services/reviewer-detection/preview.ts'
 const LINES = 'src/services/reviewer-detection/lines.ts'
+const REMINDER = 'src/services/reviewer-detection/approval-reminder.ts'
 
 const MUTATIONS: ReadonlyArray<readonly [string, string, string, string]> = [
   ['gate: newer than public with adult on is gated', GATE,
@@ -218,6 +238,12 @@ const MUTATIONS: ReadonlyArray<readonly [string, string, string, string]> = [
     '    if ((playerLineCount.get(line) ?? 0) >= COMMON_LINE_PLAYERS) continue', '    if ((playerLineCount.get(line) ?? 0) >= 99) continue'],
   ['line: a line under 8 characters is dropped', LINES,
     '    if (line.length < MIN_LINE_LENGTH) continue', '    if (line.length < 1) continue'],
+  ['reminder: a version with no approval time and no reminder is due', REMINDER,
+    '    .filter((entry) => !entry.reminded_at || now.getTime() - entry.reminded_at.getTime() >= REMIND_EVERY_MS)', '    .filter(() => false)'],
+  ['reminder: an approved version is never due', REMINDER,
+    '    .filter((entry) => !entry.approved_at)', '    .filter(() => true)'],
+  ['reminder: repeats only after a full day', REMINDER,
+    'const REMIND_EVERY_MS = 24 * 60 * 60_000', 'const REMIND_EVERY_MS = 60_000'],
 ] as const
 
 async function runChild(): Promise<{ output: string; code: number }> {
