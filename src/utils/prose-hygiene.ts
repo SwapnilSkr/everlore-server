@@ -1,5 +1,20 @@
 import { callLLM } from "../ai/client";
+import { createRequire } from "node:module";
 import type { MessageLength } from "./narrative-styles";
+
+/**
+ * The name matcher is required lazily: `scripts/prose-format-audit.ts` copies
+ * this file into a temp dir for its mutant checks and rewrites only the imports
+ * that existed when it was written, so a third static import would make that
+ * copy fail to load. Name checks are the matcher's only callers, and the
+ * format-only mutants never reach them.
+ */
+const requireHere = createRequire(import.meta.url);
+type NameMatcher = typeof import("./name-match");
+let loadedNameMatcher: NameMatcher | undefined;
+function matcher(): NameMatcher {
+  return (loadedNameMatcher ??= requireHere("./name-match") as NameMatcher);
+}
 
 export type ProseHygieneSeverity = "warning" | "error";
 
@@ -78,10 +93,6 @@ const LANGUAGE_NEUTRAL_CODES = new Set([
   "overused_opening_character_name",
 ]);
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function narrationMarkerCount(text: string): number {
   let count = 0;
   for (let i = 0; i < text.length; i++) {
@@ -109,7 +120,7 @@ function sentenceStarts(text: string): string[] {
 }
 
 function countOccurrences(text: string, needle: string): number {
-  const re = new RegExp(`\\b${escapeRegExp(needle)}\\b`, "gi");
+  const re = matcher().nameRegex(needle, "gi");
   return text.match(re)?.length || 0;
 }
 
@@ -202,7 +213,8 @@ function startsWithName(text: string, name: string): boolean {
     .replace(/^[\s*_]+/, "");
   const names = [name, shortNameFor(name)].filter((n): n is string => !!n);
   return names.some((n) => {
-    const re = new RegExp(`^${escapeRegExp(n)}(?:\\b|'s\\b)`, "i");
+    const m = matcher();
+    const re = new RegExp(`^${m.nameBoundaryPattern(m.escapeRegExp(n))}`, "iu");
     return re.test(compact);
   });
 }
@@ -266,8 +278,9 @@ function plainSegmentLooksLikeNarration(
     /\b(?:lets?|let|turns?|tilts?|cocks?|steps?|moves?|leans?|looks?|watches?|smiles?|laughs?|frowns?|pauses?|hesitates?|reaches?|takes?|sets?|drops?|raises?|lowers?|flickers?|glows?|crackles?|burns?|dances?|hangs?|answers?|tightens?|softens?|shifts?|draws?|breathes?|whispers?|murmurs?|says?)\b/i;
   const narrationNoun =
     /\b(?:silence|hearth|fire|flame|flames|embers?|room|air|shadow|eyes?|voice|tone|smile|hand|hands|palms?|pause|moment|warmth|light|darkness)\b/i;
+  const m = matcher();
   const nameStart = names.some((name) =>
-    new RegExp(`^${escapeRegExp(name)}\\b`, "i").test(compact),
+    new RegExp(`^${m.nameBoundaryPattern(m.escapeRegExp(name))}`, "iu").test(compact),
   );
 
   return sentences.some((sentence) => {
@@ -573,7 +586,8 @@ export function validateProseHygiene(
 
     const starts = sentenceStarts(trimmed);
     for (const name of names) {
-      const startRe = new RegExp(`^${escapeRegExp(name)}(?:\\b|'s\\b)`, "i");
+      const m = matcher();
+      const startRe = new RegExp(`^${m.nameBoundaryPattern(m.escapeRegExp(name))}`, "iu");
       for (let i = 1; i < starts.length; i++) {
         if (startRe.test(starts[i - 1]) && startRe.test(starts[i])) {
           issues.push({
@@ -621,7 +635,7 @@ export function validateProseHygiene(
     }
 
     const mentioned = names.filter((name) => {
-      const re = new RegExp(`\\b${escapeRegExp(name)}\\b`, "i");
+      const re = matcher().nameRegex(name);
       return re.test(trimmed);
     });
     if (mentioned.length >= 4) {

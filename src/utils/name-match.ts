@@ -1,0 +1,36 @@
+/**
+ * Unicode-aware name matching.
+ *
+ * JavaScript's `\b` only knows ASCII word characters, so a name is cut in two
+ * the moment it carries an accent: `/\bJosé\b/` does not match "José smiled"
+ * (there is no boundary after the "é"), and `/\bÁlvaro\b/` misses at the start
+ * of a line. Every boundary drawn around an authored or extracted name has to
+ * know the same letters the name does.
+ *
+ * These helpers keep the name's exact characters — no accent stripping, no case
+ * folding beyond the flags — and the word-character set is Unicode-wide, so a
+ * name still never matches inside a longer word ("Ana" in "Anabel"). Multi-word
+ * names ("Ana Clara") and punctuated ones ("D'Arcy", "Jean-Luc") fall out of the
+ * same rule: the escaped source is interpolated verbatim between the lookarounds.
+ */
+
+/** `\w`, but for every alphabet: letters, numbers and underscore. */
+export function nameBoundaryPattern(escapedSource: string): string {
+  return `(?<![\\p{L}\\p{N}_])(?:${escapedSource})(?![\\p{L}\\p{N}_])`
+}
+
+/** Escape a literal so it can sit in a RegExp source. */
+export function escapeRegExp(value: string): string {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * A RegExp that matches `name` as a whole word, whatever its accents.
+ * The `u` flag is mandatory — without it `\p{L}` is not a property escape.
+ */
+export function nameRegex(name: string, flags = 'i'): RegExp {
+  return new RegExp(
+    nameBoundaryPattern(escapeRegExp(name)),
+    flags.includes('u') ? flags : `${flags}u`,
+  )
+}
