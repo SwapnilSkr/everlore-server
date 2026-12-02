@@ -55,7 +55,12 @@ export const templateController = {
       },
     )
     const templates = result.templates.map(publicGroupTemplate)
-    return { ...result, templates: entry ? await localizeWorldTemplates(templates, { entry, requesterId: user?.id }) : templates }
+    return {
+      ...result,
+      templates: entry
+        ? await localizeWorldTemplates(templates, { entry, requesterId: user?.id, sources: result.templates })
+        : templates,
+    }
   },
 
   listGenres: async ({ user }: { user: AuthUser | null }) => {
@@ -88,7 +93,7 @@ export const templateController = {
       return entry ? (await localizeWorldTemplates([template], { entry, requesterId: user?.id, statsOnly: true }))[0] : template
     }
     const shown = publicGroupTemplate(template)
-    return entry ? (await localizeWorldTemplates([shown], { entry, requesterId: user?.id }))[0] : shown
+    return entry ? (await localizeWorldTemplates([shown], { entry, requesterId: user?.id, sources: [template] }))[0] : shown
   },
 
   // A group's owner reads it back with every field the edit form needs. An

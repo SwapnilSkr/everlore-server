@@ -15,6 +15,16 @@
  *   (g) a cache read that throws leaves the authored array untouched;
  *   (h) the controller reads the header in Explore and in the detail route, the
  *       authoring read still comes first, and the publish warm is never awaited.
+ *   (s) the roles: a stored group's cast carries the genders, a members payload
+ *       takes them from its source, and no source means no gender at all;
+ *   (t) a group's roles are overlaid, its names and faces are not;
+ *   (u) an all-miss group is the SAME object;
+ *   (v) a role is rendered in its member's gender when that key is cached, the
+ *       plain key is the fallback, and a miss stays English — ONE prime call;
+ *   (w) the fill's role pass is its own call, with the items' cast genders;
+ *   (x) a list whose rows carry template summaries is overlaid once, in place,
+ *       never a group row and never a null template;
+ *   (y) the instance routes and both template public calls pass what they must.
  *
  * --bites mutates in-memory copies of the same source, one rule at a time, and
  * requires each mutant to make its check fail.
@@ -28,11 +38,15 @@ import { join } from 'node:path'
 import { ObjectId } from 'mongodb'
 import {
   appLanguageEntry,
+  localizeTemplateRows,
   localizeWorldTemplates,
   searchTemplateIds,
   storeWorldSearchText,
+  translateWorld,
+  WORLD_TEXT_DEPS,
   worldDisplayTexts,
   worldLongTexts,
+  worldRoleItems,
   worldRoleTexts,
   type WorldLanguageDeps,
   type WorldSearchFinder,
@@ -41,6 +55,7 @@ import {
   authoredItemKey,
   cacheInput,
   translateAuthoredItems,
+  type AuthoredItem,
   type AuthoredLanguageWarm,
   type GroupAuthoredRequest,
 } from '../src/services/group-chat/authored-language'
@@ -99,6 +114,28 @@ function fullMapCache(map: Map<string, string>) {
     },
   }
   return { deps }
+}
+
+/** A cache that keeps a text's subject gender, resolved the way
+ *  `primeAuthoredWarm` resolves it: the gendered key, else the plain key, else
+ *  the authored text — all from ONE read. */
+function genderedMapCache(map: Map<string, string>) {
+  const reads: Array<Array<{ text: string; gender?: string }>> = []
+  const deps: WorldLanguageDeps = {
+    prime: async (lang, texts, warm: AuthoredLanguageWarm) => {
+      const items = [...texts].map((raw) => (typeof raw === 'string'
+        ? { text: String(raw ?? '') }
+        : { text: String(raw?.text ?? ''), gender: raw.gender }))
+      reads.push(items)
+      for (const item of items) {
+        const input = cacheInput(lang, item.text, item.gender as AuthoredGender)
+        if (warm.values.has(input)) continue
+        const gendered = item.gender ? map.get(input) : undefined
+        warm.values.set(input, gendered ?? map.get(cacheInput(lang, item.text)) ?? item.text)
+      }
+    },
+  }
+  return { deps, reads }
 }
 
 const creatorA = new ObjectId('00000000000000000000000a')
@@ -515,36 +552,53 @@ check('(r) a pt page with nothing cached returns the SAME object for a world wit
 })
 
 // ── (s) the roles come from members, else a stored group's seed_cast ───────
-check('(s) worldRoleTexts reads members when present, seed_cast for a stored group, nothing for a solo world', () => {
+check('(s) worldRoleItems reads members (gender from its source), seed_cast for a stored group, nothing for a solo world', () => {
   assert.deepEqual(
-    worldRoleTexts({ members: [{ role: 'Innkeeper' }, { role: 'Bard' }] }),
-    ['Innkeeper', 'Bard'],
-    'a public group payload carries the roles on its members',
+    worldRoleItems({ members: [{ name: 'Mara', role: 'Innkeeper' }, { name: 'Ivo', role: 'Bard' }] }),
+    [{ text: 'Innkeeper' }, { text: 'Bard' }],
+    'a public group payload carries the roles on its members, and no gender is invented',
   )
   assert.deepEqual(
-    worldRoleTexts({
+    worldRoleItems(
+      { members: [{ name: 'Mara', role: 'Innkeeper' }, { name: 'Ivo', role: 'Bard' }] },
+      { seed_cast: [{ name: 'mara ', group: { gender: 'female' } }, { name: 'Ivo', group: { gender: 'male' } }] },
+    ),
+    [{ text: 'Innkeeper', gender: 'female' }, { text: 'Bard', gender: 'male' }],
+    'a members payload takes each gender from its source, matched by trimmed caseless name',
+  )
+  assert.deepEqual(
+    worldRoleItems({ members: [{ name: 'Una', role: 'Guard' }] }, { seed_cast: [{ name: 'Someone', group: { gender: 'male' } }] }),
+    [{ text: 'Guard' }],
+    'a name with no cast entry keeps no gender key',
+  )
+  assert.deepEqual(
+    worldRoleItems({
       kind: 'group',
       seed_cast: [
-        { name: 'Mara', role: 'Innkeeper' },
-        { name: 'Ivo', role: 'Bard' },
+        { name: 'Mara', role: 'Innkeeper', group: { gender: 'female' } },
+        { name: 'Ivo', role: 'Bard', group: { gender: 'male' } },
+        { name: 'Nino', role: 'Guard' },
       ],
     }),
-    ['Innkeeper', 'Bard'],
-    'a stored group carries the roles on its seed_cast',
+    [{ text: 'Innkeeper', gender: 'female' }, { text: 'Bard', gender: 'male' }, { text: 'Guard' }],
+    'a stored group carries the roles and the genders on its seed_cast',
   )
   assert.deepEqual(
-    worldRoleTexts({ kind: 'world', seed_cast: [{ name: 'Guide', role: 'Guide' }] }),
+    worldRoleItems({ kind: 'world', seed_cast: [{ name: 'Guide', role: 'Guide', group: { gender: 'female' } }] }),
     [],
     'a solo world\'s cast is never shown, so it is never translated',
   )
   assert.deepEqual(
-    worldRoleTexts({
-      members: [{ role: '  ' }, { role: 7 }, {}, { role: 'Guard' }],
-    }),
-    ['Guard'],
+    worldRoleItems({ members: [{ role: '  ' }, { role: 7 }, {}, { role: 'Guard' }] }),
+    [{ text: 'Guard' }],
     'blanks and non-strings are dropped, order kept',
   )
-  assert.deepEqual(worldRoleTexts({}), [], 'no members and not a group is nothing')
+  assert.deepEqual(worldRoleItems({}), [], 'no members and not a group is nothing')
+  assert.deepEqual(worldRoleTexts({ members: [{ role: 'Innkeeper' }, { role: 'Bard' }] }), ['Innkeeper', 'Bard'], 'the text wrapper still answers the callers')
+
+  const groupTexts = worldDisplayTexts(groupWorld({ id: '000000000000000000000034' }))
+  assert.equal(groupTexts.includes('Innkeeper'), false, 'roles are their own pass, never part of the display texts')
+  assert.equal(groupTexts.includes('Bard'), false, 'roles are their own pass, never part of the display texts')
 })
 
 // ── (t) a group's roles are overlaid, its names and faces are not ──────────
@@ -578,6 +632,184 @@ check('(u) a pt group with nothing cached returns the SAME object', async () => 
   const [shown] = await localizeWorldTemplates([group], { entry: entry('pt'), requesterId: null }, deps)
   assert.equal(shown, group, 'an untranslated group must keep its own object')
   assert.equal('display_language' in shown, false, 'no field may appear on an untranslated group')
+})
+
+// ── (v) a role is rendered in its member's gender ──────────────────────────
+check("(v) es renders a role in its member's gender, falls back to the plain key, and leaves a miss English — ONE read", async () => {
+  const group = groupWorld({
+    id: '000000000000000000000041',
+    members: [
+      { name: 'Mara Vell', role: 'Innkeeper', portrait_url: 'https://cdn/mara.png' },
+      { name: 'Ivo Brand', role: 'Bard', portrait_url: 'https://cdn/ivo.png' },
+      { name: 'Nino', role: 'Guard' },
+    ],
+  })
+  const source: Partial<WorldTemplateDoc> = {
+    _id: new ObjectId('000000000000000000000041'),
+    seed_cast: [
+      { name: 'Mara Vell', group: { gender: 'female' } },
+      { name: 'Ivo Brand', group: { gender: 'male' } },
+      { name: 'Nino' },
+    ],
+  }
+  const map = new Map<string, string>()
+  map.set(cacheInput(entry('es'), 'Innkeeper', 'female'), 'Estalajadeira')
+  map.set(cacheInput(entry('es'), 'Bard'), 'Bardo') // the plain key only
+  // The cache holds renderings for the names too: a name touched by the overlay shows here.
+  map.set(cacheInput(entry('es'), 'Mara Vell'), 'Mara Vell ES')
+  map.set(cacheInput(entry('es'), 'Ivo Brand'), 'Ivo Brand ES')
+  const { deps, reads } = genderedMapCache(map)
+  const [shown] = await localizeWorldTemplates([group], { entry: entry('es'), requesterId: null, sources: [source] }, deps)
+  assert.equal(reads.length, 1, 'ONE prime call carries the roles and every page text')
+  const members = shown.members as Array<Record<string, unknown>>
+  assert.deepEqual(
+    members.map((m) => m.role),
+    ['Estalajadeira', 'Bardo', 'Guard'],
+    'gendered key first, then the plain key, then the authored role',
+  )
+  assert.deepEqual(members.map((m) => m.name), ['Mara Vell', 'Ivo Brand', 'Nino'], 'each name is byte-identical')
+  assert.deepEqual(
+    members.map((m) => m.portrait_url),
+    ['https://cdn/mara.png', 'https://cdn/ivo.png', undefined],
+    'each portrait is kept',
+  )
+  assert.equal(shown.display_language, 'es')
+
+  // No source: the same payload is looked up by its plain keys only, as before.
+  const plain = new Map<string, string>()
+  plain.set(cacheInput(entry('es'), 'Innkeeper'), 'Estalajadeira (plain)')
+  const { deps: plainDeps } = mapCache(plain)
+  const [noSource] = await localizeWorldTemplates([group], { entry: entry('es'), requesterId: null }, plainDeps)
+  assert.deepEqual(
+    (noSource.members as Array<Record<string, unknown>>).map((m) => m.role),
+    ['Estalajadeira (plain)', 'Bard', 'Guard'],
+    'with no sources only the plain key counts',
+  )
+})
+
+// ── (w) the fill's role pass is its own call, carrying the cast genders ─────
+check('(w) translateWorld sends the roles as their own call, with each stored member\'s gender', async () => {
+  // The fill reads stored worlds, so the roles and their genders live on seed_cast.
+  const stored: Partial<WorldTemplateDoc> = {
+    _id: new ObjectId('000000000000000000000042'),
+    kind: 'group',
+    title: 'The Lamplit Inn',
+    description: 'An inn where every guest is someone.',
+    seed_cast: [
+      { name: 'Mara Vell', role: 'Innkeeper', group: { gender: 'female' } },
+      { name: 'Ivo Brand', role: 'Bard', group: { gender: 'male' } },
+    ],
+  }
+  const calls: Array<{ texts: string[]; genders: Array<string | undefined>; chunkSize?: number }> = []
+  const translate: typeof translateAuthoredItems = async (request, deps = {}) => {
+    const shown = new Map<string, string>()
+    for (const item of request.items) shown.set(authoredItemKey(item), `PT ${item.text}`)
+    calls.push({ texts: request.items.map((item) => item.text), genders: request.items.map((item) => item.gender), chunkSize: deps.chunkSize })
+    return shown
+  }
+  await translateWorld(stored, entry('pt'), { translate })
+
+  assert.equal(calls.length, 3, 'page texts, lore, then roles: one call each')
+  assert.deepEqual(calls[2].texts, ['Innkeeper', 'Bard'], 'the role pass carries the roles, in order')
+  assert.deepEqual(calls[2].genders, ['female', 'male'], 'each role carries its stored member\'s gender')
+  assert.equal(calls[2].chunkSize, WORLD_TEXT_DEPS.chunkSize, 'the role pass uses the page-text budget, not the lore\'s')
+  assert.deepEqual(
+    worldRoleItems(stored),
+    [{ text: 'Innkeeper', gender: 'female' }, { text: 'Bard', gender: 'male' }],
+    'the stored cast supplies the genders',
+  )
+
+  // A world with no roles makes no role call at all.
+  calls.length = 0
+  await translateWorld(world({ id: '000000000000000000000043', title: 'A', description: 'B' }), entry('pt'), { translate })
+  assert.equal(calls.length, 2, 'a solo world has no role pass')
+})
+
+// ── (x) a list of rows that carry a template summary ───────────────────────
+check('(x) localizeTemplateRows overlays the summaries in place, once, skipping groups and nulls', async () => {
+  const row = (template: unknown) => ({ template, extra: 'kept' })
+  const list = [row(alpha), row(beta), row(gamma)]
+
+  const english = await localizeTemplateRows(list, { entry: undefined, requesterId: null })
+  assert.equal(english, list, 'no entry must return the same array')
+
+  const misses = await localizeTemplateRows(list, { entry: entry('pt'), requesterId: null }, { prime: async () => undefined })
+  assert.equal(misses, list, 'an all-miss page must return the same array')
+
+  // Only alpha's own texts are cached: one hit, two misses.
+  const oneHit = new Map<string, string>()
+  oneHit.set(cacheInput(entry('pt'), 'The Lantern Coast'), 'A Costa da Lanterna')
+  oneHit.set(cacheInput(entry('pt'), 'A foggy coast where every lamp remembers.'), 'Uma costa nebulosa onde toda lâmpada lembra.')
+  const { deps } = mapCache(oneHit)
+  const out = await localizeTemplateRows(list, { entry: entry('pt'), requesterId: null }, deps)
+  assert.notEqual(out, list, 'a hit must be a new array')
+  assert.notEqual(out[0].template, list[0].template, 'the translated world gets a new template object')
+  assert.equal((out[0].template as { title?: string }).title, 'A Costa da Lanterna')
+  assert.equal(out[0].extra, 'kept', 'the rest of the row is untouched')
+  assert.equal(out[1].template, list[1].template, 'a world that stayed English keeps the same template object')
+  assert.equal(out[1], list[1], 'and the same row object')
+  assert.equal(out[2], list[2], 'the third row is untouched too')
+  assert.equal(alpha.title, 'The Lantern Coast', 'the stored world is not mutated')
+
+  // A group row is never passed to the overlay.
+  const group = groupWorld({ id: '000000000000000000000051' })
+  const groupRows = [row(group), row(null), row(alpha)]
+  const seen: string[] = []
+  const spy: WorldLanguageDeps = {
+    prime: async (_lang, texts, warm) => {
+      for (const raw of texts) seen.push(typeof raw === 'string' ? raw : raw.text)
+      for (const raw of texts) {
+        const text = typeof raw === 'string' ? raw : raw.text
+        const gender = typeof raw === 'string' ? undefined : raw.gender
+        warm.values.set(cacheInput(entry('pt'), text, gender), `PT ${text}`)
+      }
+    },
+  }
+  const mixed = await localizeTemplateRows(groupRows, { entry: entry('pt'), requesterId: null }, spy)
+  assert.equal(seen.includes('Innkeeper'), false, 'a group row is never overlaid')
+  assert.equal(mixed[0], groupRows[0], 'the group row keeps its own object')
+  assert.equal(mixed[1], groupRows[1], 'a null template is skipped, its row untouched')
+  assert.notEqual(mixed[2].template, groupRows[2].template, 'the world row is still overlaid')
+
+  // ONE overlay call for many rows.
+  let calls = 0
+  const oneCall: WorldLanguageDeps = {
+    prime: async (_lang, _texts, warm) => {
+      calls++
+      for (const text of ['A Costa da Lanterna', 'Uma costa nebulosa onde toda lâmpada lembra.', 'Vitalidade', 'Força de vontade', 'Vontade']) {
+        warm.values.set(cacheInput(entry('pt'), text), text)
+      }
+    },
+  }
+  await localizeTemplateRows([row(alpha), row(beta), row(gamma)], { entry: entry('pt'), requesterId: null }, oneCall)
+  assert.equal(calls, 1, 'a page must make ONE overlay call')
+
+  const throwing = await localizeTemplateRows([row(alpha)], { entry: entry('pt'), requesterId: null }, { prime: async () => { throw new Error('cache down') } })
+  assert.equal(throwing.length, 1, 'a failed overlay never throws')
+})
+
+// ── (y) the controllers wrap the four reads and pass the sources ───────────
+const instanceControllerSource = readFileSync(`${root}/src/controllers/instance.controller.ts`, 'utf8')
+
+check('(y) the instance handlers overlay their rows, and both template public calls pass their sources', () => {
+  const list = section(instanceControllerSource, 'list: async (', 'listRealms: async')
+  assert.ok(list.includes("headers?.['x-app-language']"), 'list does not read x-app-language')
+  assert.ok(list.includes('localizeTemplateRows('), 'list does not overlay its rows')
+
+  const realms = section(instanceControllerSource, 'listRealms: async (', 'playStatus: async')
+  assert.ok(realms.includes('localizeTemplateRows(out.realms'), 'listRealms does not overlay its realms')
+  assert.ok(realms.includes('if (!entry) return out'), 'listRealms must return the result itself without an entry')
+
+  for (const [anchor, until] of [['playStatus: async (', 'listByTemplate: async'], ['listByTemplate: async (', 'getById: async']] as const) {
+    const handler = section(instanceControllerSource, anchor, until)
+    assert.ok(handler.includes("headers?.['x-app-language']"), `${anchor} does not read x-app-language`)
+    assert.ok(handler.includes('localizeTemplateRows([row]'), `${anchor} does not overlay its template summary`)
+  }
+
+  const listPublished = section(controller, 'listPublished: async (', 'listGenres: async')
+  assert.ok(listPublished.includes('sources: result.templates'), 'the Explore list does not pass its sources')
+  const getById = section(controller, 'getById: async (', 'groupAuthoring: async')
+  assert.ok(getById.includes('sources: [template]'), 'the world detail does not pass its source')
 })
 
 // ── (l) the search row is written only when the shown text changed ─────────
@@ -756,6 +988,37 @@ async function biteTranslatesMemberName(source: string): Promise<boolean> {
   return members.some((m) => m.name === 'Mara Vell PT' || m.name === 'Ivo Brand PT')
 }
 
+/** True when a woman's role comes back in the plain form, which is the leak. */
+async function biteGenderedRole(source: string): Promise<boolean> {
+  const { localizeWorldTemplates: localize } = await mutatedService(source)
+  const group = groupWorld({ id: '000000000000000000000044', members: [{ name: 'Mara Vell', role: 'Innkeeper' }] })
+  const origin = { _id: new ObjectId('000000000000000000000044'), seed_cast: [{ name: 'Mara Vell', group: { gender: 'female' as const } }] }
+  const map = new Map<string, string>()
+  map.set(cacheInput(entry('es'), 'Innkeeper', 'female'), 'Estalajadeira')
+  map.set(cacheInput(entry('es'), 'Innkeeper'), 'Estalajadeiro')
+  const { deps } = genderedMapCache(map)
+  const [shown] = await localize([group], { entry: entry('es'), requesterId: null, sources: [origin] }, deps)
+  const role = (shown.members as Array<Record<string, unknown>>)[0].role
+  return role !== 'Estalajadeira'
+}
+
+/** True when a group row is overlaid, which is the leak. */
+async function biteGroupRowSkip(source: string): Promise<boolean> {
+  const { localizeTemplateRows: localizeRows } = await mutatedService(source)
+  const group = groupWorld({ id: '000000000000000000000045' })
+  const deps: WorldLanguageDeps = {
+    prime: async (_lang, texts, warm) => {
+      for (const raw of texts) {
+        const text = typeof raw === 'string' ? raw : raw.text
+        warm.values.set(cacheInput(entry('pt'), text), `PT ${text}`)
+      }
+    },
+  }
+  const rows = [{ template: group }]
+  const out = await localizeRows(rows, { entry: entry('pt'), requesterId: null }, deps)
+  return out[0].template !== rows[0].template
+}
+
 type AuthoredModule = typeof import('../src/services/group-chat/authored-language')
 
 /** Import a mutated in-memory copy of the translator, so a bite runs the real code. */
@@ -837,11 +1100,29 @@ async function runBites(): Promise<void> {
   // The member-name guard removed: the overlay also maps `name` through `shown`.
   const namesTranslated = replaceOnce(
     service,
-    '          next.members = template.members.map((m) => m && typeof m.role === \'string\' ? { ...m, role: shown(m.role) } : m)',
-    '          next.members = template.members.map((m) => m && typeof m.role === \'string\' ? { ...m, role: shown(m.role), ...(typeof m.name === \'string\' ? { name: shown(m.name) } : {}) } : m)',
+    "            return { ...m, role: shownRole(m.role, gender) }",
+    "            return { ...m, role: shownRole(m.role, gender), ...(typeof m.name === 'string' ? { name: shown(m.name) } : {}) }",
     'the member name guard',
   )
   bite('the member name guard', await biteTranslatesMemberName(namesTranslated))
+
+  // The gendered lookup removed: the role is looked up by its plain key only.
+  const plainRoleOnly = replaceOnce(
+    service,
+    '(gender ? warm.values.get(cacheInput(entry, role, gender)) : undefined)',
+    '(undefined)',
+    'the gendered role lookup',
+  )
+  bite('the gendered role lookup', await biteGenderedRole(plainRoleOnly))
+
+  // The group-row skip removed: a group row is overlaid against the app language.
+  const noGroupSkip = replaceOnce(
+    service,
+    "(template as { kind?: unknown }).kind === 'group'",
+    'false',
+    'the group-row skip',
+  )
+  bite('the group-row skip', await biteGroupRowSkip(noGroupSkip))
 
   // splitOnFailure ignored: a truncated chunk's items are never retried alone.
   const authored = readFileSync(`${root}/src/services/group-chat/authored-language.ts`, 'utf8')

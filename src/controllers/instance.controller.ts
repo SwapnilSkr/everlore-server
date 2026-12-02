@@ -11,6 +11,7 @@ import { instanceService } from '../services/instance.service'
 import { deletionService } from '../services/deletion.service'
 import { HttpError } from '../utils/http-error'
 import { canReadTemplateAuthoring, publicTemplate } from '../utils/template-public-projection'
+import { appLanguageEntry, localizeTemplateRows } from '../services/world-language.service'
 
 export const instanceController = {
   openDirect: async ({ user, params }: { user: AuthUser | null; params: { id: string; characterId: string } }) => {
@@ -38,36 +39,81 @@ export const instanceController = {
     return listGroupChats(user.id)
   },
 
-  list: async ({ user, query }: { user: AuthUser | null; query: { include_archived?: boolean } }) => {
+  // The four list/status handlers below carry a world's template summary ("Your
+  // Realms", the realm's stories, a world's play status), so each overlays it in
+  // the app's language from the one header — the same overlay as the world page.
+  list: async ({
+    user,
+    query,
+    headers,
+  }: {
+    user: AuthUser | null
+    query: { include_archived?: boolean }
+    headers: Record<string, string | undefined>
+  }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
-    return instanceService.list(user.id, query.include_archived === true)
+    const entry = appLanguageEntry(headers?.['x-app-language'])
+    return localizeTemplateRows(await instanceService.list(user.id, query.include_archived === true), { entry, requesterId: user.id })
   },
 
   listRealms: async ({
     user,
     query,
+    headers,
   }: {
     user: AuthUser | null
     query: { page?: number; limit?: number; include_archived?: boolean; search?: string }
+    headers: Record<string, string | undefined>
   }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
-    return instanceService.listRealms(
+    const entry = appLanguageEntry(headers?.['x-app-language'])
+    const out = await instanceService.listRealms(
       user.id,
       query.include_archived === true,
       Number(query.page) || 1,
       Number(query.limit) || 12,
       query.search,
     )
+    if (!entry) return out
+    return { ...out, realms: await localizeTemplateRows(out.realms, { entry, requesterId: user.id }) }
   },
 
-  playStatus: async ({ user, params }: { user: AuthUser | null; params: { templateId: string } }) => {
+  playStatus: async ({
+    user,
+    params,
+    headers,
+  }: {
+    user: AuthUser | null
+    params: { templateId: string }
+    headers: Record<string, string | undefined>
+  }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
-    return instanceService.getPlayStatus(user.id, params.templateId)
+    const entry = appLanguageEntry(headers?.['x-app-language'])
+    const result = await instanceService.getPlayStatus(user.id, params.templateId)
+    // The status carries a template summary; the service's own type does not
+    // name it yet, so it is read structurally here.
+    const row = result as typeof result & { template?: unknown }
+    if (!entry || !row.template || typeof row.template !== 'object') return result
+    const [shown] = await localizeTemplateRows([row], { entry, requesterId: user.id })
+    return shown
   },
 
-  listByTemplate: async ({ user, params }: { user: AuthUser | null; params: { templateId: string } }) => {
+  listByTemplate: async ({
+    user,
+    params,
+    headers,
+  }: {
+    user: AuthUser | null
+    params: { templateId: string }
+    headers: Record<string, string | undefined>
+  }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
-    return instanceService.listByTemplate(user.id, params.templateId)
+    const entry = appLanguageEntry(headers?.['x-app-language'])
+    const result = await instanceService.listByTemplate(user.id, params.templateId)
+    const row = result as typeof result & { template?: unknown }
+    if (!entry || !row.template || typeof row.template !== 'object') return result
+    const [shown] = await localizeTemplateRows([row], { entry, requesterId: user.id })
+    return shown
   },
 
   getById: async ({ user, params }: { user: AuthUser | null; params: { id: string } }) => {

@@ -24,7 +24,7 @@
  */
 import { connectMongo, mongoColl } from '../src/config/mongo'
 import { enabledReplyLanguages } from '../src/utils/reply-language'
-import { translateWorld, worldDisplayTexts, worldLongTexts } from '../src/services/world-language.service'
+import { translateWorld, worldDisplayTexts, worldLongTexts, worldRoleItems } from '../src/services/world-language.service'
 import type { WorldTemplateDoc } from '../src/models/world-template.model'
 
 const HELP = `Fill every listed world's authored text in each enabled app language.
@@ -97,6 +97,20 @@ function distinctLongTexts(templates: Partial<WorldTemplateDoc>[]): string[] {
   return texts
 }
 
+/** The distinct group roles a page of worlds shows, in payload order. */
+function distinctRoleTexts(templates: Partial<WorldTemplateDoc>[]): string[] {
+  const seen = new Set<string>()
+  const texts: string[] = []
+  for (const template of templates) {
+    for (const item of worldRoleItems(template)) {
+      if (seen.has(item.text)) continue
+      seen.add(item.text)
+      texts.push(item.text)
+    }
+  }
+  return texts
+}
+
 async function main() {
   const options = parseOptions(Bun.argv.slice(2))
   if (options.help) {
@@ -126,15 +140,20 @@ async function main() {
   const templates = await cursor.toArray()
   const texts = distinctTexts(templates)
   const loreTexts = distinctLongTexts(templates)
+  const roleTexts = distinctRoleTexts(templates)
   const chars = texts.reduce((sum, text) => sum + text.length, 0)
   const loreChars = loreTexts.reduce((sum, text) => sum + text.length, 0)
-  const perLanguageUsd = (chars + loreChars) * USD_PER_CHAR_LANGUAGE
+  const roleChars = roleTexts.reduce((sum, text) => sum + text.length, 0)
+  const perLanguageUsd = (chars + loreChars + roleChars) * USD_PER_CHAR_LANGUAGE
+  const allTexts = texts.length + loreTexts.length + roleTexts.length
+  const allChars = chars + loreChars + roleChars
 
   console.log(`Listed worlds: ${templates.length}`)
   console.log(`Distinct texts: ${texts.length} (${chars} characters)`)
   console.log(`Long texts (lore, openings): ${loreTexts.length} (${loreChars} characters)`)
+  console.log(`Roles: ${roleTexts.length} (${roleChars} characters)`)
   for (const entry of languages) {
-    console.log(`  ${entry.code}: ${texts.length + loreTexts.length} texts, ${chars + loreChars} characters, ~$${perLanguageUsd.toFixed(4)}`)
+    console.log(`  ${entry.code}: ${allTexts} texts, ${allChars} characters, ~$${perLanguageUsd.toFixed(4)}`)
   }
   console.log(`Estimated total: ~$${(perLanguageUsd * languages.length).toFixed(4)} for ${languages.length} language${languages.length === 1 ? '' : 's'}`)
 
@@ -143,7 +162,7 @@ async function main() {
     return
   }
 
-  const requested = (texts.length + loreTexts.length) * languages.length
+  const requested = allTexts * languages.length
   if (requested > options.maxTexts) {
     console.error(`Refusing: ${requested} texts × languages exceeds --max-texts ${options.maxTexts}.`)
     process.exit(2)

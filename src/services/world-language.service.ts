@@ -22,10 +22,13 @@ import {
 import {
   authoredItemKey,
   cacheInput,
+  memberGender,
   newAuthoredWarm,
   primeAuthoredWarm,
   runAuthoredBackground,
   translateAuthoredItems,
+  type AuthoredGender,
+  type AuthoredItem,
   type AuthoredLanguageDeps,
   type AuthoredLanguageWarm,
 } from './group-chat/authored-language'
@@ -37,9 +40,11 @@ import type { ObjectId } from 'mongodb'
 import type { WorldTextTranslationDoc } from '../models/world-text-translation.model'
 import type { StatDefinitionDoc, WorldTemplateDoc } from '../models/world-template.model'
 
-/** A shown member's one translatable text. The name is never translated. */
+/** A shown member's translatable text. The name is never translated, but it is
+ *  how the member is matched to the stored cast that carries its gender. */
 interface WorldMemberRef {
   role?: unknown
+  name?: unknown
 }
 
 /** The overlay keys the contract adds; never part of the stored document. */
@@ -68,33 +73,75 @@ export function appLanguageEntry(
     : undefined
 }
 
+/** The name a member's stored cast entry is matched by: trimmed, caseless. */
+const castName = (value: unknown): string => String(value ?? '').trim().toLowerCase()
+
 /**
- * The roles a group's cards show: a public group payload carries them on
- * `members`, a stored group on `seed_cast`. Any other kind shows none — a solo
- * world's cast is never displayed, so it is never translated. Non-blank strings
- * only, in order. Names are never roles and are never collected.
+ * The gender of the stored cast entry whose name is the member's, when the
+ * caller knows which world the payload came from. The public payload never
+ * carries it, and English must stay byte-identical, so it is looked up here.
  */
+function sourceGender(
+  source: Partial<WorldTemplateDoc> | undefined,
+  name: unknown,
+): AuthoredGender | undefined {
+  const wanted = castName(name)
+  if (!wanted || !Array.isArray(source?.seed_cast)) return undefined
+  for (const entry of source.seed_cast) {
+    if (castName(entry?.name) !== wanted) continue
+    const gender = memberGender(entry)
+    if (gender) return gender
+  }
+  return undefined
+}
+
+/**
+ * The roles a group's cards show, each with its member's gender when known: a
+ * public group payload carries them on `members` (and the stored world the
+ * payload was built from supplies the genders), a stored group on `seed_cast`.
+ * Any other kind shows none — a solo world's cast is never displayed, so it is
+ * never translated. Non-blank strings only, in order. Names are never roles and
+ * are never collected.
+ */
+export function worldRoleItems(
+  t: Partial<WorldTemplateDoc> & { members?: WorldMemberRef[] },
+  source?: Partial<WorldTemplateDoc>,
+): AuthoredItem[] {
+  const items: AuthoredItem[] = []
+  if (Array.isArray(t.members)) {
+    for (const member of t.members) {
+      const role = member?.role
+      if (typeof role !== 'string' || !role.trim()) continue
+      const gender = sourceGender(source, (member as { name?: unknown })?.name)
+      items.push(gender ? { text: role, gender } : { text: role })
+    }
+    return items
+  }
+  if (t.kind === 'group') {
+    for (const entry of t.seed_cast ?? []) {
+      const role = entry?.role
+      if (typeof role !== 'string' || !role.trim()) continue
+      const gender = memberGender(entry)
+      items.push(gender ? { text: role, gender } : { text: role })
+    }
+    return items
+  }
+  return []
+}
+
+/** Just the role texts, for callers and audits that only need the strings. */
 export function worldRoleTexts(
   t: Partial<WorldTemplateDoc> & { members?: WorldMemberRef[] },
 ): string[] {
-  const source: Array<{ role?: unknown }> = Array.isArray(t.members)
-    ? t.members
-    : t.kind === 'group'
-      ? t.seed_cast ?? []
-      : []
-  const roles: string[] = []
-  for (const item of source) {
-    const role = item?.role
-    if (typeof role === 'string' && role.trim()) roles.push(role)
-  }
-  return roles
+  return worldRoleItems(t).map((item) => item.text)
 }
 
 /**
  * Every text a world shows in a language, in payload order: its title, its
  * description, each stat's key (the name) and its description, then each scene
- * tag, then each member role. The stat keys are translated as labels only — the
- * engine keeps reading the keys.
+ * tag. Member roles are their own pass (`worldRoleItems`), because each one
+ * carries its member's gender into the translator. The stat keys are translated
+ * as labels only — the engine keeps reading the keys.
  */
 export function worldDisplayTexts(
   t: Partial<WorldTemplateDoc> & { members?: WorldMemberRef[] },
@@ -110,7 +157,6 @@ export function worldDisplayTexts(
     add(def?.description)
   }
   for (const tag of Array.isArray(t.scene_tags) ? t.scene_tags : []) add(tag)
-  for (const role of worldRoleTexts(t)) add(role)
   return texts
 }
 
@@ -149,10 +195,20 @@ export interface WorldLanguageDeps {
  * edit form. A world with nothing translated keeps its own object and gains no
  * field, so English is byte-identical and an all-miss page allocates nothing.
  * An overlay failure must never fail Explore: the authored array comes back.
+ *
+ * `sources[i]` is the stored world `templates[i]` was built from: the public
+ * group payload carries no member gender, and a role is rendered in its own
+ * member's gender, so it is read from there by name. With no `sources` the
+ * roles are looked up by their plain key only, exactly as before.
  */
 export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc> & { members?: WorldMemberRef[] }>(
   templates: T[],
-  params: { entry?: ReplyLanguageEntry; requesterId?: string | null; statsOnly?: boolean },
+  params: {
+    entry?: ReplyLanguageEntry
+    requesterId?: string | null
+    statsOnly?: boolean
+    sources?: ReadonlyArray<Partial<WorldTemplateDoc> | null | undefined>
+  },
   deps: WorldLanguageDeps = {},
 ): Promise<T[]> {
   if (!params.entry) return templates
@@ -160,20 +216,33 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
     const entry = params.entry
     const ownedByRequester = (t: T) => Boolean(params.requesterId && idString(t.creator_id) === params.requesterId)
     const statsOnly = (t: T) => Boolean(params.statsOnly) || ownedByRequester(t)
-    const texts = templates.flatMap((t) => statsOnly(t)
+    const shownTexts = templates.flatMap((t) => statsOnly(t)
       ? Object.keys(t.base_stats_template ?? {})
       : [...worldDisplayTexts(t), ...worldLongTexts(t)])
-    if (!texts.length) return templates
+    const roleItems = templates.flatMap((t, index) => statsOnly(t) ? [] : worldRoleItems(t, params.sources?.[index] ?? undefined))
+    if (!shownTexts.length && !roleItems.length) return templates
 
     const warm: AuthoredLanguageWarm = newAuthoredWarm()
-    await (deps.prime ?? primeAuthoredWarm)(entry, texts, warm)
+    // The roles as items (their gender is part of the key) AND as plain texts, so
+    // the plain-key fallback is warm too and still costs this one read.
+    await (deps.prime ?? primeAuthoredWarm)(entry, [...shownTexts, ...roleItems, ...roleItems.map((item) => item.text)], warm)
 
-    return templates.map((template) => {
+    return templates.map((template, index) => {
       const onlyStats = statsOnly(template)
+      const source = params.sources?.[index] ?? undefined
       let changed = false
       const shown = (text: string): string => {
         const rendered = warm.values.get(cacheInput(entry, text)) ?? text
         if (rendered !== text) changed = true
+        return rendered
+      }
+      // A member's role is rendered in that member's gender when the stored cast
+      // knows it; a plain key stays the fallback, and a miss stays as written.
+      const shownRole = (role: string, gender?: AuthoredGender): string => {
+        const rendered = (gender ? warm.values.get(cacheInput(entry, role, gender)) : undefined)
+          ?? warm.values.get(cacheInput(entry, role))
+          ?? role
+        if (rendered !== role) changed = true
         return rendered
       }
 
@@ -187,7 +256,11 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
         // Only a group's roles travel on the payload; a member's name and face
         // are never translated, so they ride through untouched.
         if (Array.isArray(template.members)) {
-          next.members = template.members.map((m) => m && typeof m.role === 'string' ? { ...m, role: shown(m.role) } : m)
+          next.members = template.members.map((m) => {
+            if (!m || typeof m.role !== 'string') return m
+            const gender = sourceGender(source, m.name)
+            return { ...m, role: shownRole(m.role, gender) }
+          })
         }
         const stats: Record<string, StatDefinitionDoc> = {}
         for (const [key, def] of Object.entries(template.base_stats_template ?? {})) {
@@ -211,6 +284,50 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
   }
 }
 
+/**
+ * The rows of a list that carry a world's template summary ("Tus Reinos", the
+ * realm's stories, a world's play status), with each summary shown in the app's
+ * language. The summary is the same projection the world page uses, so the same
+ * overlay applies — but the requester's own worlds stay as written and the
+ * stats-only rule does not apply: a row is a card, not an edit form.
+ *
+ * One overlay call for the whole page, and every row that came back unchanged
+ * keeps its own object, so English and an all-miss page allocate nothing. A
+ * group row is skipped: a group follows its chat's language, never the app's.
+ * Never throws — a failed overlay leaves the list as it came in.
+ */
+export async function localizeTemplateRows<R extends { template?: unknown }>(
+  rows: R[],
+  params: { entry?: ReplyLanguageEntry; requesterId?: string | null },
+  deps: WorldLanguageDeps = {},
+): Promise<R[]> {
+  if (!params.entry) return rows
+  try {
+    const indexes: number[] = []
+    const templates: Array<Partial<WorldTemplateDoc>> = []
+    rows.forEach((row, index) => {
+      const template = row?.template
+      if (!template || typeof template !== 'object' || (template as { kind?: unknown }).kind === 'group') return
+      indexes.push(index)
+      templates.push(template as Partial<WorldTemplateDoc>)
+    })
+    if (!templates.length) return rows
+
+    const shown = await localizeWorldTemplates(templates, { entry: params.entry, requesterId: params.requesterId }, deps)
+    let changed = false
+    const out = rows.slice()
+    indexes.forEach((rowIndex, i) => {
+      if (shown[i] === templates[i]) return
+      changed = true
+      out[rowIndex] = { ...rows[rowIndex], template: shown[i] }
+    })
+    return changed ? out : rows
+  } catch (err) {
+    log.warn('world_language.rows_failed', { error: (err as Error).message })
+    return rows
+  }
+}
+
 interface WorldTranslateDeps extends AuthoredLanguageDeps {
   /** The batch translator, injectable so an audit never touches the network. */
   translate?: typeof translateAuthoredItems
@@ -218,8 +335,9 @@ interface WorldTranslateDeps extends AuthoredLanguageDeps {
 
 /**
  * Fill every text a world shows in one language: the page's texts, its lore,
- * then the search document Explore reads. Cached texts cost nothing, so a
- * re-run only backfills the search store. Never awaited by a request.
+ * its member roles (each in its own member's gender), then the search document
+ * Explore reads. Cached texts cost nothing, so a re-run only backfills the
+ * search store. Never awaited by a request.
  */
 export async function translateWorld(
   template: Partial<WorldTemplateDoc>,
@@ -236,6 +354,10 @@ export async function translateWorld(
     { entry, items: worldLongTexts(template).map((text) => ({ text })) },
     { ...WORLD_LORE_DEPS, ...modelDeps },
   )
+  // Roles are their own pass: a stored world's cast carries each member's
+  // gender, so a woman's role is rendered in her own form.
+  const roles = worldRoleItems(template)
+  if (roles.length) await translateItems({ entry, items: roles }, { ...WORLD_TEXT_DEPS, ...modelDeps })
   await storeWorldSearchText(template, entry, shown)
 }
 
