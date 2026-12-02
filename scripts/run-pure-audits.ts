@@ -80,6 +80,7 @@ const PURE_AUDITS = [
   'audit:hint-language',
   'audit:push-language',
   'audit:error-codes',
+  'audit:whats-new-language',
   // A raw path is allowed for an audit that has no package.json script yet.
   'scripts/world-warm-audit.ts',
   'scripts/player-gender-audit.ts',

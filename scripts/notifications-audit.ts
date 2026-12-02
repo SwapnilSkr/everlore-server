@@ -200,7 +200,7 @@ const mocks: Array<[string, () => unknown]> = [
   ['../src/services/kinship-graph.service', () => ({ kinshipGraphService: { seedPremiseKinship: async () => {} } })],
   ['../src/services/vector-store', () => ({ vectorStore: { deleteScope: async () => {}, deleteIds: async () => {} } })],
   ['../src/queues', () => ({ removeQueuedJobsForInstance: async () => {}, getMediaQueue: unavailable,
-    getMemoryCurationQueue: unavailable, getGenerationQueue: unavailable, getSceneSummaryQueue: unavailable,
+    getMemoryCurationQueue: unavailable, getGenerationQueue: unavailable, getSceneSummaryQueue: unavailable, getMaintenanceQueue: unavailable,
     QUEUE_RETENTION: { generation: {}, media: {}, maintenance: {} } })],
   ['../src/services/storage.service', () => ({ storageService: { deleteStrict: async () => {}, delete: async () => {},
     upload: async () => ({ key: '', url: '' }), keyFromUrl: () => undefined } })],

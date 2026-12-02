@@ -70,9 +70,10 @@ export function appUpdateNotification(firstNote: string | undefined, build: numb
  * the same thing. `build` is a string because FCM's `data` values must be; a
  * tap opens `/whats-new/<build>`.
  */
-export function whatsNewNotification(note: { title: string; intro?: string }, build: number): PushPayload {
+/** `note` is already in the phone's language (`shownNote`); `code` words only the fallback line. */
+export function whatsNewNotification(note: { title: string; intro?: string }, build: number, code?: string): PushPayload {
   return {
-    notification: { title: note.title, body: note.intro?.trim() || 'See what changed in Everlore' },
+    notification: { title: note.title, body: note.intro?.trim() || pushWords(code, 'whats_new_body') },
     data: { type: 'whats_new', build: String(build) },
   }
 }

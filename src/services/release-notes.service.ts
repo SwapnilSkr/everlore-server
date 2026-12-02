@@ -7,7 +7,10 @@ import { HttpError } from '../utils/http-error'
 import { log } from '../utils/logger'
 import { parseObjectId } from '../utils/mongo-id'
 import { activeSignedPlayers, consumeConfirm, issueConfirm } from './app-release.service'
+import { enabledReplyLanguages, effectiveReplyLanguage, type ReplyLanguageEntry } from '../utils/reply-language'
+import { cacheInput, newAuthoredWarm, primeAuthoredWarm, runAuthoredBackground, translateAuthoredTexts } from './group-chat/authored-language'
 import { recordWhatsNewRows } from './notifications.service'
+import { payloadsByLanguage } from './push/devices'
 import { fcmSender, whatsNewNotification } from './push/fcm'
 
 /**
@@ -223,11 +226,112 @@ export async function adminReleaseNote(rawBuild: unknown) {
  * A draft is a 404 here, the same as one that does not exist: the console's
  * unfinished words never reach a player.
  */
-export async function publicReleaseNote(rawBuild: unknown) {
+export async function publicReleaseNote(rawBuild: unknown, appLanguage?: unknown) {
   const build = parseBuild(rawBuild)
   const note = await mongoColl.releaseNotes().findOne({ _id: build, status: 'published' })
   if (!note) throw new HttpError(404, 'That update note is no longer here.')
-  return publicNote(note)
+  const entry = typeof appLanguage === 'string' ? effectiveReplyLanguage(appLanguage.trim().toLowerCase()) : undefined
+  return publicNote(await shownNote(note, entry))
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The note in the reader's language
+// ─────────────────────────────────────────────────────────────────────────────
+
+type NoteWords = Pick<ReleaseNoteDoc, 'title' | 'intro' | 'items'>
+
+/** Every text a reader sees, in order, non-blank and once each. */
+export function noteTexts(note: NoteWords): string[] {
+  const texts = [note.title, note.intro ?? '', ...note.items.flatMap((item) => [item.heading, item.body])]
+  return [...new Set(texts.filter((text) => text.trim()))]
+}
+
+/**
+ * Translate a note's texts once into each enabled language, through the same
+ * content-keyed cache worlds use, so every later read is a cache hit. The owner
+ * writes in English only. One language failing never stops the next, and this
+ * never throws: a miss is read as English.
+ */
+export async function warmNoteLanguages(
+  note: NoteWords,
+  deps: { translate?: typeof translateAuthoredTexts; languages?: () => ReplyLanguageEntry[] } = {},
+): Promise<void> {
+  const languages = (deps.languages ?? (() => enabledReplyLanguages()))().filter((entry) => entry.code !== 'en')
+  const translate = deps.translate ?? translateAuthoredTexts
+  for (const entry of languages) {
+    try {
+      await translate({ entry, texts: noteTexts(note) })
+    } catch {
+      log.warn('release_note.language_failed', { code: entry.code })
+    }
+  }
+}
+
+/**
+ * The note as a reader of `entry` sees it: ONE cache read, each text replaced by
+ * its cached rendering, a miss kept in English. No entry is the note itself,
+ * with no read.
+ */
+export async function shownNote<T extends NoteWords>(
+  note: T,
+  entry: ReplyLanguageEntry | undefined,
+  deps: { prime?: typeof primeAuthoredWarm } = {},
+): Promise<T> {
+  if (!entry) return note
+  try {
+    const warm = newAuthoredWarm()
+    await (deps.prime ?? primeAuthoredWarm)(entry, noteTexts(note), warm)
+    const shown = (text: string) => {
+      const value = warm.values.get(cacheInput(entry, text))
+      return typeof value === 'string' && value.trim() ? value : text
+    }
+    return {
+      ...note,
+      title: shown(note.title),
+      ...(note.intro ? { intro: shown(note.intro) } : {}),
+      items: note.items.map((item) => ({ ...item, heading: shown(item.heading), body: shown(item.body) })),
+    }
+  } catch {
+    log.warn('release_note.shown_failed', { code: entry.code })
+    return note
+  }
+}
+
+/**
+ * The bell list's What's new rows in the reader's language. A row is worded
+ * from its note only while its title still matches the note as it is now; any
+ * other row, and every other kind, is left exactly as stored. ONE read of the
+ * notes, none when there is nothing to word. Never throws.
+ */
+export async function localizeWhatsNewItems<T extends { type: string; release_build?: number; title: string; body: string }>(
+  items: T[],
+  entry: ReplyLanguageEntry | undefined,
+  deps: { notes?: (builds: number[]) => Promise<ReleaseNoteDoc[]>; prime?: typeof primeAuthoredWarm } = {},
+): Promise<T[]> {
+  if (!entry) return items
+  const builds = [...new Set(items.flatMap((item) => item.type === 'whats_new' && typeof item.release_build === 'number' ? [item.release_build] : []))]
+  if (!builds.length) return items
+  try {
+    const notes = await (deps.notes ?? ((ids: number[]) => mongoColl.releaseNotes().find({ _id: { $in: ids }, status: 'published' }).toArray()))(builds)
+    const byBuild = new Map<number, { note: ReleaseNoteDoc; shown: ReleaseNoteDoc }>()
+    for (const note of notes) byBuild.set(note._id, { note, shown: await shownNote(note, entry, deps) })
+    return items.map((item) => {
+      if (item.type !== 'whats_new' || typeof item.release_build !== 'number') return item
+      const found = byBuild.get(item.release_build)
+      if (!found || item.title !== found.note.title) return item
+      const words = rowWords(found.shown)
+      return { ...item, title: words.title, body: words.body }
+    })
+  } catch {
+    log.warn('release_note.items_failed', { code: entry.code })
+    return items
+  }
+}
+
+/** The push for these phones, worded once per language they read. */
+function notePayloads(note: ReleaseNoteDoc, build: number, devices: Parameters<typeof payloadsByLanguage>[0]) {
+  return payloadsByLanguage(devices, async (code) =>
+    whatsNewNotification(await shownNote(note, code ? effectiveReplyLanguage(code) : undefined), build, code))
 }
 
 /**
@@ -261,6 +365,11 @@ export async function saveReleaseNote(rawBuild: unknown, body: unknown, now = ne
       created_at: now,
       updated_at: now,
     })
+  }
+  // An edited live note gets its new texts translated; a draft is never read by
+  // a player, so it is not translated until it is published.
+  if (existing?.status === 'published') {
+    runAuthoredBackground(warmNoteLanguages({ title: input.title, intro: input.intro, items: input.items }))
   }
   return adminReleaseNote(String(build))
 }
@@ -351,19 +460,25 @@ export async function publishReleaseNote(rawBuild: unknown, body: unknown, now =
   )
   if (reserved.matchedCount === 0) throw new HttpError(409, 'This note has already been sent to players.')
 
+  // Translated before anything is sent, so the first push and the first read of
+  // the page are already in each phone's language. Never throws.
+  await warmNoteLanguages(note)
   const words = rowWords(note)
   const rows = await recordWhatsNewRows(players, { build, ...words })
 
   let pushed = 0
   let held = 0
   if (input.push) {
-    const payload = whatsNewNotification(note, build)
     const devices = players.length === 0 ? [] : await mongoColl.pushDevices()
       .find({ player_id: { $in: players } })
       .toArray()
     const immediate = devices.filter((device) => !isNight(device.tz_offset_minutes, now))
     const night = devices.filter((device) => isNight(device.tz_offset_minutes, now))
-    const results = await Promise.allSettled(immediate.map((device) => fcmSender.send(device, payload)))
+    const payloads = await notePayloads(note, build, immediate)
+    const results = await Promise.allSettled(immediate.flatMap((device) => {
+      const payload = payloads.get(device.app_language ?? 'en')
+      return payload ? [fcmSender.send(device, payload)] : []
+    }))
     pushed = results.filter((result) => result.status === 'fulfilled' && result.value).length
     held = await queueHeldWhatsNew(build, night, now)
     await mongoColl.releaseNotes().updateOne({ _id: build }, { $set: { pushed_at: now } })
@@ -447,7 +562,10 @@ export async function sendHeldWhatsNew(
   }).toArray()
   if (devices.length === 0) return { sent: 0 }
 
-  const payload = whatsNewNotification(note, data.build)
-  const results = await Promise.allSettled(devices.map((device) => fcmSender.send(device, payload)))
+  const payloads = await notePayloads(note, data.build, devices)
+  const results = await Promise.allSettled(devices.flatMap((device) => {
+    const payload = payloads.get(device.app_language ?? 'en')
+    return payload ? [fcmSender.send(device, payload)] : []
+  }))
   return { sent: results.filter((result) => result.status === 'fulfilled' && result.value).length }
 }

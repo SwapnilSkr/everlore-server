@@ -16,11 +16,12 @@ export type PushWordKey =
   | 'group_selfie'
   | 'app_update_title'
   | 'app_update_body'
+  | 'whats_new_body'
 
 export const PUSH_WORDS: Readonly<Record<'en' | 'pt' | 'es', Readonly<Record<PushWordKey, string>>>> = {
-  en: { film_ready: 'Your film is ready', story_reply_named: '{name} replied', story_reply: 'Your story has moved on', group_direct: '{name} sent you a message', group_selfie: '{name} sent you a picture', app_update_title: 'A new Everlore is here', app_update_body: 'New stories and fixes are waiting' },
-  pt: { film_ready: 'Seu vídeo está pronto', story_reply_named: '{name} respondeu', story_reply: 'Sua história seguiu em frente', group_direct: '{name} te mandou uma mensagem', group_selfie: '{name} te mandou uma foto', app_update_title: 'Chegou um novo Everlore', app_update_body: 'Novas histórias e melhorias esperando por você' },
-  es: { film_ready: 'Tu video está listo', story_reply_named: '{name} respondió', story_reply: 'Tu historia siguió adelante', group_direct: '{name} te envió un mensaje', group_selfie: '{name} te envió una foto', app_update_title: 'Llegó un nuevo Everlore', app_update_body: 'Te esperan nuevas historias y mejoras' },
+  en: { film_ready: 'Your film is ready', story_reply_named: '{name} replied', story_reply: 'Your story has moved on', group_direct: '{name} sent you a message', group_selfie: '{name} sent you a picture', app_update_title: 'A new Everlore is here', app_update_body: 'New stories and fixes are waiting', whats_new_body: 'See what changed in Everlore' },
+  pt: { film_ready: 'Seu vídeo está pronto', story_reply_named: '{name} respondeu', story_reply: 'Sua história seguiu em frente', group_direct: '{name} te mandou uma mensagem', group_selfie: '{name} te mandou uma foto', app_update_title: 'Chegou um novo Everlore', app_update_body: 'Novas histórias e melhorias esperando por você', whats_new_body: 'Veja o que mudou no Everlore' },
+  es: { film_ready: 'Tu video está listo', story_reply_named: '{name} respondió', story_reply: 'Tu historia siguió adelante', group_direct: '{name} te envió un mensaje', group_selfie: '{name} te envió una foto', app_update_title: 'Llegó un nuevo Everlore', app_update_body: 'Te esperan nuevas historias y mejoras', whats_new_body: 'Mira qué cambió en Everlore' },
 }
 
 /** `code` is a device's stored app language; anything else is English. `{name}` is replaced literally (split/join, never a regex or `$` pattern). */

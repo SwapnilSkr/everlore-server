@@ -21,4 +21,7 @@ export const appReleaseRoutes = new Elysia({ prefix: '/app' })
     return publicRelease()
   })
 
-  .get('/whats-new/:build', ({ params }: { params: { build: string } }) => publicReleaseNote(params.build))
+  // The app's language header picks the note's cached rendering; English and a
+  // missing header read the note exactly as written.
+  .get('/whats-new/:build', ({ params, headers }: { params: { build: string }; headers: Record<string, string | undefined> }) =>
+    publicReleaseNote(params.build, headers?.['x-app-language']))

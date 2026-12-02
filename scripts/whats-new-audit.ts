@@ -88,6 +88,8 @@ async function runAudit(): Promise<void> {
     const known: Record<string, unknown> = {
       ADMIN_USERNAME: ADMIN, ADMIN_PASSWORD, REVIEW_DEMO_PHONE: undefined, NODE_ENV: 'test',
       CDN_BASE_URL: CDN,
+      // English only: the note in other languages is pinned by whats-new-language-audit.
+      REPLY_LANGUAGES: [],
     }
     mock.module('../src/config/env', () => ({
       env: new Proxy(known, {
