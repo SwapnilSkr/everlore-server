@@ -15,8 +15,17 @@
  *       background fill gets the distinct misses, capped;
  *   (e) one cache read per response, and a failing read serves English;
  *   (f) a `shown` that changes nothing copies nothing;
- *   (g) the controller passes each handler's paths and the memory job warms the
- *       new memories without awaiting.
+ *   (g) the controller passes each handler's paths and person fields and the
+ *       memory job warms the new memories without awaiting;
+ *   (h) a person's own fields are shown in that person's gender — gendered
+ *       rendering, else plain, else the source — and nothing else moves;
+ *   (i) a person with no known gender goes to the fill by id, and the fill asks
+ *       once for the gender and translates them in it;
+ *   (j) the gender question: known cards, young 'unknown' cards and evidence-free
+ *       cards are not sent; keys are code-minted; foreign keys and bad enums are
+ *       dropped; 'unknown' is stored too; a failure returns what is known;
+ *   (k) an English save never asks for a gender;
+ *   (l) the card gender read: no ids is no read, and any failure is an empty map.
  *
  * --bites mutates in-memory copies of the same source, one rule at a time, and
  * requires each mutant to make its check fail.
@@ -30,13 +39,26 @@ import { join } from 'node:path'
 import {
   ARCHIVE_MISS_CAP,
   ARCHIVE_PATHS,
+  ARCHIVE_PERSON_FIELDS,
+  archiveGenders,
   archiveLanguageFor,
+  classifyArchiveGenders,
   collectArchiveTexts,
+  fillArchiveTexts,
+  genderFromCard,
+  GENDER_UNASKED,
   localizeArchive,
   replaceArchiveTexts,
+  type ArchiveFillItem,
   type ArchiveLanguageDeps,
 } from '../src/services/archive-language.service'
-import { cacheInput, type AuthoredLanguageWarm } from '../src/services/group-chat/authored-language'
+import {
+  cacheInput,
+  settleAuthoredBackground,
+  type AuthoredGender,
+  type AuthoredItem,
+  type AuthoredLanguageWarm,
+} from '../src/services/group-chat/authored-language'
 import { enabledReplyLanguages, type ReplyLanguageEntry } from '../src/utils/reply-language'
 import { env } from '../src/config/env'
 
@@ -81,6 +103,36 @@ function mapPrime(map: Map<string, string>) {
     }
   }
   return { prime, calls }
+}
+
+/** A prime that answers plain texts from one map and gendered items from
+ *  another, and records every item it was given. */
+function itemPrime(plain: Map<string, string>, gendered: Map<string, string> = new Map()) {
+  const calls: Array<Array<{ text: string; gender?: AuthoredGender }>> = []
+  const prime = async (lang: ReplyLanguageEntry, texts: Iterable<string | AuthoredItem>, warm: AuthoredLanguageWarm) => {
+    const items = [...texts].map((raw): AuthoredItem => (typeof raw === 'string'
+      ? { text: raw }
+      : { text: String(raw?.text ?? ''), gender: raw?.gender }))
+    calls.push(items.map((item) => ({ text: item.text, gender: item.gender })))
+    for (const item of items) {
+      const key = cacheInput(lang, item.text, item.gender)
+      const rendered = item.gender ? gendered.get(key) : plain.get(cacheInput(lang, item.text))
+      if (rendered !== undefined) warm.values.set(key, rendered)
+    }
+  }
+  return { prime, calls }
+}
+
+/** A gender read that answers a fixed map and counts its calls. */
+function genderMap(map: Record<string, AuthoredGender | undefined>) {
+  let calls = 0
+  const genders = async (_id: string, ids: string[]) => {
+    calls++
+    const found = new Map<string, AuthoredGender | undefined>()
+    for (const id of ids) found.set(id, map[id])
+    return found
+  }
+  return { genders, count: () => calls }
 }
 
 /** Every text of a fixture translated, keyed for the cache. */
@@ -148,14 +200,29 @@ const EXPECTED_TEXTS: Record<keyof typeof ARCHIVE_PATHS, string[]> = {
   memories: ['The lamp goes out.', 'The Lantern Room'],
   recap: ['Who took the lamp?', 'Wary', 'The Lantern Room', 'The Lantern Room'],
   threads: ['The door is locked.', 'The bell was found.'],
-  relationships: ['Innkeeper', 'Wary', 'The inn door'],
-  characterMemories: ['Innkeeper', 'She remembered the lamp.'],
+  relationships: ['The inn door'],
+  characterMemories: ['She remembered the lamp.'],
   locations: ['The Lantern Room', 'The Lantern Room', 'The Harbor'],
   locationJournal: ['The Lantern Room', 'A brass lamp hangs here.', 'The lamp is out.', 'The dark room smelled of oil.'],
 }
 
 /** Prose, quotes, the recap spine and previews must never reach the translator. */
 const FORBIDDEN = ['Mara Vell', 'PROSE SPINE', 'DUSK LABEL', 'QUOTED EVIDENCE', 'PROSE PREVIEW']
+
+/** A person's own fields, which travel with the person's gender rather than a path. */
+const PERSON_TEXTS: Partial<Record<keyof typeof ARCHIVE_PATHS, string[]>> = {
+  relationships: ['Innkeeper', 'Wary'],
+  characterMemories: ['Innkeeper'],
+}
+
+/** The person descriptor a handler passes, or none for a response with no person. */
+function personOf(key: keyof typeof ARCHIVE_PATHS): { list: string; fields: readonly string[] } | undefined {
+  return key === 'relationships'
+    ? ARCHIVE_PERSON_FIELDS.relationships
+    : key === 'characterMemories'
+      ? ARCHIVE_PERSON_FIELDS.characterMemories
+      : undefined
+}
 
 /** What each response looks like once every listed field is translated, by hand. */
 const EXPECTED: Record<keyof typeof ARCHIVE_PATHS, unknown> = {
@@ -262,7 +329,14 @@ check('(b) every response collects exactly its listed fields', () => {
     for (const forbidden of FORBIDDEN) {
       assert.equal(texts.includes(forbidden), false, `${key}: never collects "${forbidden}"`)
     }
+    // A person's own fields moved out of the paths; a name is still never one.
+    for (const personText of PERSON_TEXTS[key] ?? []) {
+      assert.equal(texts.includes(personText), false, `${key}: "${personText}" belongs to a person, not a path`)
+    }
   }
+  assert.equal(ARCHIVE_PATHS.relationships.includes('characters[].role'), false, 'a person field is not a path')
+  assert.equal(ARCHIVE_PATHS.relationships.includes('characters[].disposition'), false, 'a person field is not a path')
+  assert.equal(ARCHIVE_PATHS.characterMemories.includes('character.role'), false, 'a person field is not a path')
   assert.deepEqual(collectArchiveTexts(null, ARCHIVE_PATHS.memories), [], 'null is nothing')
   assert.deepEqual(collectArchiveTexts([{ text: '   ', location_name: 7 }], ARCHIVE_PATHS.memories), [], 'blanks and non-strings are skipped')
   assert.deepEqual(collectArchiveTexts({ open: 'not an array' }, ARCHIVE_PATHS.threads), [], 'a wrong type at any step is skipped')
@@ -273,12 +347,16 @@ check('(c) a pt/es response with every text cached is fully overlaid', async () 
   for (const key of KEYS) {
     const fixture = clone(FIXTURES[key]) as (typeof FIXTURES)[typeof key]
     const before = clone(fixture)
-    const { prime } = mapPrime(fullMap(es(), EXPECTED_TEXTS[key]))
+    // A person's own field is cached in her gender too, so nothing is missed.
+    const gendered = new Map<string, string>()
+    for (const text of PERSON_TEXTS[key] ?? []) gendered.set(cacheInput(es(), text, 'female'), shownAs(text))
+    const { prime } = itemPrime(fullMap(es(), [...EXPECTED_TEXTS[key], ...(PERSON_TEXTS[key] ?? [])]), gendered)
     const out = await localizeArchive('000000000000000000000001', fixture, ARCHIVE_PATHS[key], {
       language: async () => es(),
       prime,
+      genders: genderMap({ c1: 'female' }).genders,
       fill: () => { throw new Error('a full hit must not fill') },
-    })
+    }, personOf(key))
     assert.notEqual(out, fixture, `${key}: a translated response is a new container`)
     assert.deepEqual(out, EXPECTED[key], `${key}: every listed field is translated and nothing else changes`)
     assert.deepEqual(fixture, before, `${key}: the payload must not be mutated`)
@@ -288,7 +366,7 @@ check('(c) a pt/es response with every text cached is fully overlaid', async () 
 // ── (d) nothing cached: same value, misses (capped) go to the fill ─────────
 check('(d) a response with nothing cached returns the SAME value and fills the distinct misses, capped', async () => {
   const hundred = Array.from({ length: 100 }, (_, index) => ({ id: `m${index}`, text: `Memory ${index}` }))
-  const filled: string[][] = []
+  const filled: ArchiveFillItem[][] = []
   const { prime } = mapPrime(new Map())
   const out = await localizeArchive('000000000000000000000001', hundred, ARCHIVE_PATHS.memories, {
     language: async () => es(),
@@ -301,7 +379,7 @@ check('(d) a response with nothing cached returns the SAME value and fills the d
   assert.deepEqual(filled[0], hundred.slice(0, ARCHIVE_MISS_CAP).map((memory) => memory.text), 'the fill gets the distinct misses, first')
 
   const repeated = [{ id: 'a', text: 'Same line' }, { id: 'b', text: 'Same line' }]
-  const once: string[][] = []
+  const once: ArchiveFillItem[][] = []
   const repeat = await localizeArchive('000000000000000000000001', repeated, ARCHIVE_PATHS.memories, {
     language: async () => es(),
     prime: mapPrime(new Map()).prime,
@@ -314,12 +392,16 @@ check('(d) a response with nothing cached returns the SAME value and fills the d
 // ── (e) one read per response; a failing read serves English ───────────────
 check('(e) one cache read per response, and a read that throws returns the input', async () => {
   const { prime, calls } = mapPrime(fullMap(es(), EXPECTED_TEXTS.relationships))
+  const genders = genderMap({ c1: 'female' })
   const out = await localizeArchive('000000000000000000000001', FIXTURES.relationships, ARCHIVE_PATHS.relationships, {
     language: async () => es(),
     prime,
-  })
+    genders: genders.genders,
+    fill: () => {},
+  }, ARCHIVE_PERSON_FIELDS.relationships)
   assert.equal(calls.length, 1, 'a response primes once')
-  assert.equal(out.characters[0].role, 'ES Innkeeper')
+  assert.equal(genders.count(), 1, 'one gender read for the whole response')
+  assert.equal(out.characters[0].moments[0].label, 'ES The inn door')
 
   const throwing: ArchiveLanguageDeps = {
     language: async () => es(),
@@ -355,7 +437,8 @@ function section(source: string, anchor: string, until: string): string {
   return body.slice(0, end)
 }
 
-/** Each handler must pass its own ARCHIVE_PATHS entry to the overlay. */
+/** Each handler must pass its own ARCHIVE_PATHS entry to the overlay, and the
+ *  two responses with a person must pass that person's fields too. */
 function archiveWiring(source: string): void {
   const handlers: Array<[string, string, string, keyof typeof ARCHIVE_PATHS]> = [
     ['getMemories: async (', 'getCalendar: async', 'getMemories', 'memories'],
@@ -368,8 +451,15 @@ function archiveWiring(source: string): void {
   ]
   for (const [start, end, handler, key] of handlers) {
     const body = section(source, start, end)
-    assert.ok(body.includes('localizeArchive(params.instanceId'), `${handler} does not overlay its response`)
+    assert.ok(body.includes('localizeArchive('), `${handler} does not overlay its response`)
+    assert.ok(body.includes('params.instanceId'), `${handler} does not overlay its response`)
     assert.ok(body.includes(`ARCHIVE_PATHS.${key}`), `${handler} does not pass ARCHIVE_PATHS.${key}`)
+    const person = key === 'relationships' || key === 'characterMemories'
+    assert.equal(
+      body.includes(`ARCHIVE_PERSON_FIELDS.${key}`),
+      person,
+      person ? `${handler} does not pass ${key}'s person fields` : `${handler} must not name a person`,
+    )
   }
 }
 
@@ -384,6 +474,290 @@ function warmWiring(source: string): void {
 check('(g) the controller passes each handler\'s paths and the memory job warms unawaited', () => {
   archiveWiring(controllerSource)
   warmWiring(processorSource)
+})
+
+/** The real module, so a scenario can run the real code and a bite can run a
+ *  mutated copy through exactly the same assertions. */
+type ServiceModule = typeof import('../src/services/archive-language.service')
+const realService = { localizeArchive, fillArchiveTexts, classifyArchiveGenders, GENDER_UNASKED } satisfies Pick<
+  ServiceModule,
+  'localizeArchive' | 'fillArchiveTexts' | 'classifyArchiveGenders' | 'GENDER_UNASKED'
+>
+
+/** es relationships, Mara known female, everything but her own fields cached. */
+async function personScenario(service: Pick<ServiceModule, 'localizeArchive'>) {
+  const genderedRole = cacheInput(es(), 'Innkeeper', 'female')
+  const genderedDisposition = cacheInput(es(), 'Wary', 'female')
+  const { prime, calls } = itemPrime(
+    new Map([[cacheInput(es(), 'The inn door'), 'ES The inn door']]),
+    new Map([[genderedRole, 'ES La tabernera'], [genderedDisposition, 'ES Recelosa']]),
+  )
+  const genders = genderMap({ c1: 'female' })
+  const filled: ArchiveFillItem[][] = []
+  const out = await service.localizeArchive('000000000000000000000001', clone(FIXTURES.relationships), ARCHIVE_PATHS.relationships, {
+    language: async () => es(),
+    prime,
+    genders: genders.genders,
+    fill: (_id, _entry, items) => { filled.push(items) },
+  }, ARCHIVE_PERSON_FIELDS.relationships)
+  return { out, filled, primeCalls: calls.length, genderCalls: genders.count(), primed: calls[0] ?? [] }
+}
+
+/** (h)'s assertions, so a bite runs them against a mutant. */
+async function assertPersonScenario(service: Pick<ServiceModule, 'localizeArchive'>): Promise<void> {
+  // Both gendered renderings cached: they win, and `name`/`id` never move.
+  const { out, filled, primeCalls, genderCalls, primed } = await personScenario(service)
+  assert.equal(out.characters[0].role, 'ES La tabernera', 'the gendered role is shown')
+  assert.equal(out.characters[0].disposition, 'ES Recelosa', 'the gendered disposition is shown')
+  assert.equal(out.characters[0].moments[0].label, 'ES The inn door', 'a path text is still shown')
+  assert.equal(out.characters[0].name, 'Mara Vell', 'the name is byte-identical')
+  assert.equal(out.characters[0].id, 'c1', 'the id is byte-identical')
+  assert.deepEqual(filled, [], 'a full hit must not fill')
+  assert.equal(primeCalls, 1, 'one prime call')
+  assert.equal(genderCalls, 1, 'one genders call')
+  assert.ok(primed.some((item) => item.text === 'Innkeeper' && item.gender === 'female'), 'the person field is primed in her gender')
+  assert.ok(primed.some((item) => item.text === 'Innkeeper' && item.gender === undefined), 'and plain, as the fallback')
+
+  // Only the plain renderings cached: they are shown.
+  const plainOnly = await service.localizeArchive('000000000000000000000001', clone(FIXTURES.relationships), ARCHIVE_PATHS.relationships, {
+    language: async () => es(),
+    prime: itemPrime(new Map([
+      [cacheInput(es(), 'Innkeeper'), 'ES Innkeeper'],
+      [cacheInput(es(), 'Wary'), 'ES Wary'],
+      [cacheInput(es(), 'The inn door'), 'ES The inn door'],
+    ])).prime,
+    genders: genderMap({ c1: 'female' }).genders,
+    fill: () => {},
+  }, ARCHIVE_PERSON_FIELDS.relationships)
+  assert.equal(plainOnly.characters[0].role, 'ES Innkeeper', 'the plain rendering shows when only that is cached')
+  assert.equal(plainOnly.characters[0].disposition, 'ES Wary', 'the plain rendering shows when only that is cached')
+
+  // Neither cached: the source stays, and the gendered misses go to the fill.
+  const missed: ArchiveFillItem[][] = []
+  const untouched = await service.localizeArchive('000000000000000000000001', clone(FIXTURES.relationships), ARCHIVE_PATHS.relationships, {
+    language: async () => es(),
+    prime: itemPrime(new Map()).prime,
+    genders: genderMap({ c1: 'female' }).genders,
+    fill: (_id, _entry, items) => { missed.push(items) },
+  }, ARCHIVE_PERSON_FIELDS.relationships)
+  assert.equal(untouched.characters[0].role, 'Innkeeper', 'the source stays when neither is cached')
+  assert.equal(untouched.characters[0].disposition, 'Wary', 'the source stays when neither is cached')
+  assert.deepEqual(missed, [[
+    'The inn door',
+    { text: 'Innkeeper', gender: 'female' },
+    { text: 'Wary', gender: 'female' },
+  ]], 'the fill receives the gendered misses, and the path text plain')
+}
+
+check('(h) es relationships with Mara known female show her fields in her gender', async () => {
+  await assertPersonScenario(realService)
+})
+
+// ── (i) an unknown gender: the fill asks once, then translates in it ───────
+check('(i) a person with no known gender goes to the fill by id, and the fill translates in the asked gender', async () => {
+  const filled: ArchiveFillItem[][] = []
+  const out = await localizeArchive('000000000000000000000001', clone(FIXTURES.characterMemories), ARCHIVE_PATHS.characterMemories, {
+    language: async () => es(),
+    prime: itemPrime(new Map()).prime,
+    genders: genderMap({}).genders,
+    fill: (_id, _entry, items) => { filled.push(items) },
+  }, ARCHIVE_PERSON_FIELDS.characterMemories)
+  assert.equal(out.character.role, 'Innkeeper', 'an unknown gender leaves the field untouched')
+  assert.deepEqual(filled, [['She remembered the lamp.', { text: 'Innkeeper', personId: 'c1' }]], 'the fill gets the person by id')
+
+  const asked: string[][] = []
+  const translated: Array<{ items: AuthoredItem[] }> = []
+  const classify = async (_id: string, ids: string[]) => {
+    asked.push(ids)
+    return new Map<string, AuthoredGender | undefined>(ids.map((id) => [id, 'female' as AuthoredGender]))
+  }
+  fillArchiveTexts('000000000000000000000001', es(), filled[0], {
+    people: async () => ['Mara Vell'],
+    classify,
+    translate: async (params) => {
+      translated.push({ items: [...params.items] })
+      return new Map()
+    },
+  })
+  await settleAuthoredBackground()
+  assert.deepEqual(asked, [['c1']], 'one classify call, for the person by id')
+  assert.deepEqual(translated.length, 1, 'one translate call')
+  assert.deepEqual(translated[0].items, [
+    { text: 'She remembered the lamp.' },
+    { text: 'Innkeeper', gender: 'female' },
+  ], 'the person field is translated in the asked gender, with no personId left')
+})
+
+// ── (j) the gender question ───────────────────────────────────────────────
+const CARD = {
+  voice_traits: { gender_presentation: 'unclear' },
+  appearance: 'A tall woman in a keeper\'s coat.',
+  persona: 'She keeps the lighthouse.',
+  immutable_facts: ['She lost her brother to the reef.'],
+  mutable_state: ['The lamp is lit.'],
+  disposition_to_player: 'Wary of strangers.',
+  relationship_facts: [{ evidence: 'She said she would not sail again.' }],
+}
+
+/** One run's fakes: a card list, named memories, an answer, and what was stored. */
+function classifyFakes(options: {
+  cards: Array<Record<string, unknown>>
+  memories?: Array<Record<string, unknown>>
+  call?: (request: { messages: Array<{ role: string; content: string }> }) => Promise<string>
+}) {
+  const asked: Array<{ model: string; body: Array<{ key: string; name: string; evidence: string }>; purpose: string }> = []
+  const stored: Array<{ id: string; gender: string; seq: number }> = []
+  const call = async (request: { model: string; purpose: string; messages: Array<{ role: string; content: string }> }) => {
+    const body = JSON.parse(request.messages[1].content.replace(/^DATA\n/, '')) as Array<{ key: string; name: string; evidence: string }>
+    asked.push({ model: request.model, body, purpose: request.purpose })
+    return (options.call ?? (async () => '{"people": []}'))(request)
+  }
+  const store = async (id: string, gender: string, seq: number) => { stored.push({ id, gender, seq }) }
+  return {
+    deps: {
+      cards: async () => options.cards,
+      memories: async () => options.memories ?? [],
+      call,
+      store,
+    },
+    asked,
+    stored,
+  }
+}
+
+/** The card fixture one gender question reads, by id. */
+function card(id: string, extra: Record<string, unknown> = {}) {
+  return { _id: id, canonical_name: `Card ${id}`, last_seen_sequence: 10, ...CARD, ...extra }
+}
+
+/** The assertions one gender question must satisfy, against any implementation. */
+async function classifyScenario(service: Pick<ServiceModule, 'classifyArchiveGenders'>) {
+  const fakes = classifyFakes({
+    cards: [
+      card('111111111111111111111111', { voice_traits: { gender_presentation: 'feminine' } }),
+      card('222222222222222222222222', { display_gender: 'unknown', display_gender_seq: 8 }),
+      card('333333333333333333333333', { appearance: undefined, persona: undefined, immutable_facts: [], mutable_state: [], disposition_to_player: '', relationship_facts: [] }),
+      card('444444444444444444444444'),
+      card('555555555555555555555555'),
+    ],
+    memories: [{ text: 'She walked the stair alone.', subjects: ['Card 444444444444444444444444'], importance: 5 }],
+    call: async () => JSON.stringify({
+      people: [
+        { key: 'p1', gender: 'female' },
+        { key: 'p2', gender: 'purple' },
+        { key: 'p9', gender: 'female' },
+      ],
+    }),
+  })
+  const ids = ['111111111111111111111111', '222222222222222222222222', '333333333333333333333333', '444444444444444444444444', '555555555555555555555555']
+  const result = await service.classifyArchiveGenders('000000000000000000000001', ids, fakes.deps)
+
+  assert.equal(fakes.asked.length, 1, 'exactly one question for every remaining card')
+  assert.equal(fakes.asked[0].purpose, 'archive_gender', 'labelled for accounting')
+  assert.equal(fakes.asked[0].model !== undefined, true, 'a model is chosen in code')
+  const sent = fakes.asked[0].body
+  assert.equal(sent.some((person) => person.key === 'p1' && person.evidence.includes('lighthouse')), true, 'the unanswered card is sent')
+  assert.equal(sent.every((person) => person.key.startsWith('p') && /^p\d+$/.test(person.key)), true, 'keys are code-minted p1..pN')
+  // The feminine card, the young unknown card and the evidence-free card are not sent.
+  assert.deepEqual(sent.map((person) => person.key), ['p1', 'p2'], 'only the two cards with evidence and no answer are sent')
+  assert.equal(result.get('111111111111111111111111'), 'female', 'a known card answers straight from the card')
+  assert.equal(result.get('222222222222222222222222'), undefined, 'a recently asked unknown card is not asked again')
+  assert.equal(result.get('333333333333333333333333'), undefined, 'a card with no evidence stays undefined')
+  assert.equal(result.get('444444444444444444444444'), 'female', 'the answered card joins the result')
+  assert.equal(result.get('555555555555555555555555'), undefined, 'a bad enum is dropped, and that card stays undefined')
+  assert.deepEqual(fakes.stored, [{ id: '444444444444444444444444', gender: 'female', seq: 10 }], 'only the open answer is stored, and a foreign key stored nothing')
+}
+
+check('(j) the gender question sends the unanswered cards once and drops foreign keys and bad enums', async () => {
+  await classifyScenario(realService)
+})
+
+check('(j2) the gender question stores unknown too, and a throwing call returns what is known', async () => {
+  // 'unknown' is an answer: it is stored, and the card maps to undefined.
+  {
+    const fakes = classifyFakes({
+      cards: [card('444444444444444444444444')],
+      call: async () => '{"people": [{"key": "p1", "gender": "unknown"}]}',
+    })
+    const result = await realService.classifyArchiveGenders('000000000000000000000001', ['444444444444444444444444'], fakes.deps)
+    assert.equal(result.get('444444444444444444444444'), undefined, 'unknown maps to undefined')
+    assert.deepEqual(fakes.stored, [{ id: '444444444444444444444444', gender: 'unknown', seq: 10 }], 'unknown is stored so it is not re-asked at once')
+  }
+  // A throwing call keeps what was already known and stores nothing new.
+  {
+    const fakes = classifyFakes({
+      cards: [
+        card('111111111111111111111111', { voice_traits: { gender_presentation: 'masculine' } }),
+        card('444444444444444444444444'),
+      ],
+      call: async () => { throw new Error('model down') },
+    })
+    const result = await realService.classifyArchiveGenders('000000000000000000000001', ['111111111111111111111111', '444444444444444444444444'], fakes.deps)
+    assert.equal(result.get('111111111111111111111111'), 'male', 'the known card survives a failed call')
+    assert.equal(result.get('444444444444444444444444'), undefined, 'the unanswered card stays undefined')
+    assert.deepEqual(fakes.stored, [], 'a failed call stores nothing')
+  }
+})
+
+check('(j3) genderFromCard reads the voice presentation first, then the stored gender', () => {
+  assert.equal(genderFromCard({ voice_traits: { gender_presentation: 'feminine' } }), 'female')
+  assert.equal(genderFromCard({ voice_traits: { gender_presentation: 'masculine' } }), 'male')
+  assert.equal(genderFromCard({ voice_traits: { gender_presentation: 'neutral' } }), 'non_binary')
+  assert.equal(genderFromCard({ voice_traits: { gender_presentation: 'unclear' }, display_gender: 'male' }), 'male')
+  assert.equal(genderFromCard({ display_gender: 'unknown' }), undefined)
+  assert.equal(genderFromCard({ display_gender: 'female' }), 'female')
+  assert.equal(genderFromCard({ voice_traits: { gender_presentation: 'feminine' }, display_gender: 'male' }), 'female', 'the voice presentation wins')
+  assert.equal(genderFromCard(null), undefined)
+  assert.equal(genderFromCard({}), undefined)
+})
+
+// ── (k) an English save never asks for a gender ───────────────────────────
+check('(k) an English save calls neither the genders read nor the fill', async () => {
+  let genderCalls = 0
+  let fillCalls = 0
+  for (const key of KEYS) {
+    const out = await localizeArchive('000000000000000000000001', FIXTURES[key], ARCHIVE_PATHS[key], {
+      language: async () => undefined,
+      prime: async () => { throw new Error('an English save must not prime') },
+      genders: async () => { genderCalls++; return new Map() },
+      fill: () => { fillCalls++ },
+    }, personOf(key))
+    assert.equal(out, FIXTURES[key], `${key}: the same object back`)
+  }
+  assert.equal(genderCalls, 0, 'an English save asks for no gender')
+  assert.equal(fillCalls, 0, 'an English save fills nothing')
+})
+
+// ── (l) the gender read itself: no ids is no read, an error is empty ───────
+// ── (m) a never-asked card is asked once even when its plain form is cached ─
+async function unaskedScenario(service: Pick<ServiceModule, 'localizeArchive' | 'GENDER_UNASKED'>): Promise<void> {
+  const filled: ArchiveFillItem[][] = []
+  const fixture = clone(FIXTURES.relationships)
+  const texts = [...EXPECTED_TEXTS.relationships, ...(PERSON_TEXTS.relationships ?? [])]
+  const out = await service.localizeArchive('000000000000000000000001', fixture, ARCHIVE_PATHS.relationships, {
+    language: async () => es(),
+    prime: itemPrime(fullMap(es(), texts)).prime,
+    genders: async (_id: string, ids: string[]) => new Map(ids.map((id) => [id, service.GENDER_UNASKED])),
+    fill: (_id, _entry, items) => { filled.push(items) },
+  }, ARCHIVE_PERSON_FIELDS.relationships)
+  const role = fixture.characters[0].role
+  assert.equal(out.characters[0].role, shownAs(role), 'the cached plain form is shown meanwhile')
+  assert.equal(filled.length, 1, 'the never-asked person goes to one fill')
+  assert.ok(
+    filled[0].some((item) => typeof item !== 'string' && item.text === role && item.personId === fixture.characters[0].id),
+    'the fill gets the person by id so the gender is asked once',
+  )
+}
+
+check('(m) a never-asked card is sent to the gender question even when its plain form is cached', async () => {
+  await unaskedScenario(realService)
+})
+
+check('(l) archiveGenders reads nothing for no ids, and an error is an empty map', async () => {
+  const empty = await archiveGenders('000000000000000000000001', [])
+  assert.equal(empty.size, 0, 'no ids is no read')
+  const broken = await archiveGenders('not-an-object-id', ['x'])
+  assert.equal(broken.size, 0, 'a bad id or a failed read is an empty map')
 })
 
 // ── bites: each rule, removed, must make its check fail ────────────────────
@@ -405,6 +779,8 @@ async function mutatedService(source: string): Promise<ServiceModule> {
     .replaceAll("'../config/mongo'", `'${root}/src/config/mongo'`)
     .replaceAll("'../utils/mongo-id'", `'${root}/src/utils/mongo-id'`)
     .replaceAll("'../utils/logger'", `'${root}/src/utils/logger'`)
+    .replaceAll("'../ai/client'", `'${root}/src/ai/client'`)
+    .replaceAll("'../ai'", `'${root}/src/ai'`)
   writeFileSync(file, rewritten)
   return (await import(file)) as ServiceModule
 }
@@ -471,6 +847,63 @@ async function runBites(): Promise<void> {
   // The warm awaited: the memory job holds curation for a translation.
   const awaitedWarm = replaceOnce(processorSource, 'void warmArchiveTexts(', 'await warmArchiveTexts(', 'the unawaited warm')
   bite('the unawaited warm', throwsLike(() => warmWiring(awaitedWarm)))
+
+  // (4) The gendered lookup removed: a person's field is shown plain only, so
+  // the gendered rendering is never served and the miss carries no gender.
+  {
+    const plainOnly = replaceOnce(
+      service,
+      "(gender ? warm.values.get(cacheInput(entry, text, gender)) : undefined)\n            ?? warm.values.get(cacheInput(entry, text))",
+      'warm.values.get(cacheInput(entry, text))',
+      'the gendered lookup',
+    )
+    const mutant = await mutatedService(plainOnly)
+    let caught = false
+    try {
+      await assertPersonScenario(mutant)
+    } catch {
+      caught = true
+    }
+    bite('the gendered lookup', caught)
+  }
+
+  // (5) The "already known" skip removed in classify: a card the story already
+  // answered is sent again.
+  {
+    const reasked = replaceOnce(
+      service,
+      'const known = genderFromCard(card)\n      if (known) {',
+      'const known = genderFromCard(card)\n      if (known && false) {',
+      'the already-known skip',
+    )
+    const mutant = await mutatedService(reasked)
+    let caught = false
+    try {
+      await classifyScenario(mutant)
+    } catch {
+      caught = true
+    }
+    bite('the already-known skip', caught)
+  }
+
+  // (6) The never-asked rule removed: a plain hit skips the person, so a cached
+  // ungendered role is shown for good and the gender is never asked.
+  {
+    const skipped = replaceOnce(
+      service,
+      'rendered !== text && !unasked(record)) continue',
+      'rendered !== text) continue',
+      'the never-asked rule',
+    )
+    const mutant = await mutatedService(skipped)
+    let caught = false
+    try {
+      await unaskedScenario(mutant)
+    } catch {
+      caught = true
+    }
+    bite('the never-asked rule', caught)
+  }
 }
 
 if (process.argv.includes('--bites')) await runBites()

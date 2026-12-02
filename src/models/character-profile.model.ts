@@ -92,6 +92,10 @@ export interface CharacterProfileDoc {
   life_state_source?: 'player' | 'narration'
   voice?: import('./media.model').CharacterVoice
   voice_traits?: import('./media.model').VoiceTraits
+  /** The grammatical gender the story uses for this person, asked once by the archive fill; 'unknown' is re-asked only after more turns. */
+  display_gender?: 'male' | 'female' | 'non_binary' | 'unknown'
+  /** The card's `last_seen_sequence` when `display_gender` was stored, so 'unknown' is re-asked after five more turns. */
+  display_gender_seq?: number
   last_spoken_at?: Date
   role?: string
   appearance?: string

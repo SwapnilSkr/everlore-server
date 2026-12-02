@@ -1,7 +1,7 @@
 import { reserveGuestTurn } from '../services/guest-policy'
 import type { AuthUser } from '../middleware/auth'
 import { memoryService } from '../services/memory.service'
-import { ARCHIVE_PATHS, localizeArchive } from '../services/archive-language.service'
+import { ARCHIVE_PATHS, ARCHIVE_PERSON_FIELDS, localizeArchive } from '../services/archive-language.service'
 import { characterCodexService } from '../services/character-codex.service'
 import type { CharacterCodexDelta, RelationAssertion } from '../services/character-codex.service'
 import { memorySupersessionService } from '../services/memory-supersession.service'
@@ -146,7 +146,13 @@ export const chronicleController = {
     user: AuthUser | null
   }) => {
     if (!user) throw new HttpError(401, 'Unauthorized')
-    return localizeArchive(params.instanceId, await characterCodexService.listRelationships(params.instanceId, user.id), ARCHIVE_PATHS.relationships)
+    return localizeArchive(
+      params.instanceId,
+      await characterCodexService.listRelationships(params.instanceId, user.id),
+      ARCHIVE_PATHS.relationships,
+      {},
+      ARCHIVE_PERSON_FIELDS.relationships,
+    )
   },
 
   getConfirmedKinship: async ({
@@ -440,11 +446,13 @@ export const chronicleController = {
     user: AuthUser | null
   }) => {
     if (!user) throw new HttpError(401, 'Unauthorized')
-    return localizeArchive(params.instanceId, await characterCodexService.characterMemories(
+    return localizeArchive(
       params.instanceId,
-      user.id,
-      params.characterId,
-    ), ARCHIVE_PATHS.characterMemories)
+      await characterCodexService.characterMemories(params.instanceId, user.id, params.characterId),
+      ARCHIVE_PATHS.characterMemories,
+      {},
+      ARCHIVE_PERSON_FIELDS.characterMemories,
+    )
   },
 
   getLocations: async ({
