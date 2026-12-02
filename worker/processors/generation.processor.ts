@@ -55,6 +55,7 @@ import {
   showsParticipationInPassage,
   narrationOnly,
 } from '../lib/scene-endpoint-adjudicator'
+import { placeNameGlossary } from '../../src/services/archive-language.service'
 import { characterCodexService } from '../../src/services/character-codex.service'
 import { kinshipGraphService } from '../../src/services/kinship-graph.service'
 import { entityGraphService, normalizeEntityName, placesAreTheSameLocation, isVagueLocationLabel, isBareGenericPlaceLabel } from '../../src/services/entity-graph.service'
@@ -784,6 +785,11 @@ export async function generationProcessor(job: Job): Promise<{ eventId: string; 
     .listKnownLocations(instanceId, 30)
     .catch(() => [] as { name: string; aliases: string[]; entityId?: string; lastSeenSequence?: number; parentId?: string | null; placeKind?: string | null }[])
   const graphPeoplePromise = entityGraphService.listCharacterLastPlaces(instanceId).catch(() => [])
+  // pt/es: the place names the Places tab shows, read from the same cache and
+  // started now so the prompt never waits on it; misses fill for the next turn.
+  const placeNamesPromise = allKnownPlacesPromise
+    .then((places) => placeNameGlossary(instanceId, effectiveReplyLanguage(session.reply_language), places.map((place) => place.name)))
+    .catch(() => [] as Array<{ name: string; shown: string }>)
 
   // ── FENCE ───────────────────────────────────────────────────────────────
   // Healthy in-flight extraction never holds up the narrator. Repair missing
@@ -1014,6 +1020,7 @@ ${
     !!session.persona_snapshot,
     !!session.is_sentient,
   )
+  const placeNames = turnReplyLanguage ? await placeNamesPromise : []
   const prompt = buildPrompt({
     seedPrompt: session.seed_prompt,
     isSentient: session.is_sentient,
@@ -1066,6 +1073,7 @@ ${
     proseOnly: true,
     emitChoices: false,
     replyLanguage: turnReplyLanguage,
+    ...(placeNames.length ? { placeNames } : {}),
   })
   // Packet return to prompt start is the only prep time between the two phases
   // that is not already staged by the packet itself.

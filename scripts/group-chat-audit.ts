@@ -1670,7 +1670,9 @@ await check('story prompt fixed fixture hashes unchanged; only group kind hands 
   // interpolated names in this source; the group-only handoff did not move, so re-hashed.
   // accented name shapes (2026-12-02, al-0b-3) widened the alias reader's letter classes
   // (Latin-1 superset of ASCII); no prompt text and no handoff moved, so re-hashed.
-  assert.equal(createHash('sha256').update(originalStory).digest('hex'), '0a79afebf9d4375f03b08f70e4653d64b87b006422126d313ced6fc342839dac')
+  // place names (2026-12-02, al-4c-1) start a pt/es place-name glossary read beside the
+  // known-places read; English prompts are unchanged and the handoff did not move, so re-hashed.
+  assert.equal(createHash('sha256').update(originalStory).digest('hex'), '233540dd7ead82cec20e71fbfbf1dd10dc433d133ffbd823669a77adbd901509')
   const before = await readFile(new URL('../src/utils/prompt-builder.ts', import.meta.url), 'utf8')
   // rl-3r: the continuity player half and `openingSceneCanon` now read through
   // `witnessOf`, so this source moved while the prompt it EMITS did not —
@@ -1683,7 +1685,9 @@ await check('story prompt fixed fixture hashes unchanged; only group kind hands 
   // classified adult; `audit:prompt-part-hash` (7/7) proves the normal prompt byte-identical.
   // adult-fade (2026-11-30) added continueRun and the easing line to that rule; 7/7 again.
   // accented names (2026-12-01, al-0b-1) changed one opener regex's boundary; 7/7 again.
-  assert.equal(createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex'), '2830f92e2bf96759607547aae4824cf4bc68b5ca7f7dfbf0f6153f7bfdcb8f07')
+  // place names (2026-12-02, al-4c-1) added placeNameRule, joined only to the pt/es language
+  // message; 7/7 again.
+  assert.equal(createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex'), '1c1e99230c8cf1d0c58a2228c2291646b36c9ddff9257c98ad5eafb7eb90cdf8')
   console.log(`story builder source sha256 ${createHash('sha256').update(before.replace('export const NARRATIVE_BOUNDARIES', 'const NARRATIVE_BOUNDARIES')).digest('hex')}`)
   // Data is external to this isolated checkout; the caller can supply its path.
   const dataDir = process.env.GROUP_CHAT_DATA_DIR

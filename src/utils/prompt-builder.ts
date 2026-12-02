@@ -121,6 +121,8 @@ interface PromptInput {
    *  the last system message before the user turn; absent leaves the prompt
    *  byte-identical. */
   replyLanguage?: ReplyLanguageEntry
+  /** The save's place names as the player reads them (the Places tab). */
+  placeNames?: Array<{ name: string; shown: string }>
 }
 
 interface PromptMessage {
@@ -412,6 +414,17 @@ export function playerGenderWording(gender: EffectivePlayerGender, fields?: stri
  */
 export function groupReplyLanguageAndGenderRule(entry: ReplyLanguageEntry, gender: EffectivePlayerGender): string {
   return `${groupReplyLanguageRule(entry)}\n${playerGenderWording(gender)}`
+}
+
+/**
+ * The one glossary line after the language rule: the names the Places tab shows,
+ * so the narrator stops translating an English place name afresh each turn. No
+ * pairs (English, or nothing cached yet) is no line at all.
+ */
+export function placeNameRule(pairs: ReadonlyArray<{ name: string; shown: string }>): string {
+  if (!pairs.length) return ''
+  const glossary = pairs.map(({ name, shown }) => `"${name}" → "${shown}"`).join('; ')
+  return `PLACE NAMES: the player reads these places by these names. Whenever one of these places is named in the prose, use exactly this name, never another translation: ${glossary}.`
 }
 
 /**
@@ -1438,7 +1451,11 @@ ${continuityTurns.join('\n\n')}${immediateBeat}`,
   // language rule. Absent (English), nothing is pushed and the prompt is
   // byte-identical to before this feature existed.
   if (input.replyLanguage) {
-    messages.push({ role: 'system', content: replyLanguageRule(input.replyLanguage) })
+    const placeRule = placeNameRule(input.placeNames ?? [])
+    messages.push({
+      role: 'system',
+      content: replyLanguageRule(input.replyLanguage) + (placeRule ? `\n${placeRule}` : ''),
+    })
   }
   markMessagePart('reply_language')
 

@@ -32,6 +32,14 @@
  *       and the blank/no-match/limit rules;
  *   (p) the controller searches in code only for a pt/es save, with one language
  *       read, and keeps the `$text` path for English and groups.
+ *   (q) `placeNameGlossary` reads the Places tab names from the same cache:
+ *       English is no read, blanks and duplicates drop, the first 30 count, a
+ *       same-as-source hit is a miss, ONE prime and ONE fill, never throwing;
+ *   (r) `placeNameRule` is empty for no pairs and the exact sentence otherwise;
+ *   (s) the prompt joins the glossary to the language rule and the worker starts
+ *       it from the places read, awaiting it only on a non-English turn;
+ *   (t) an English prompt is byte-identical with or without place names, and an
+ *       es prompt carries `PLACE NAMES:` in its last system message.
  *
  * --bites mutates in-memory copies of the same source, one rule at a time, and
  * requires each mutant to make its check fail.
@@ -54,6 +62,7 @@ import {
   genderFromCard,
   GENDER_UNASKED,
   localizeArchive,
+  placeNameGlossary,
   replaceArchiveTexts,
   searchShownMemories,
   searchWords,
@@ -67,7 +76,8 @@ import {
   type AuthoredItem,
   type AuthoredLanguageWarm,
 } from '../src/services/group-chat/authored-language'
-import { enabledReplyLanguages, type ReplyLanguageEntry } from '../src/utils/reply-language'
+import { enabledReplyLanguages, replyLanguageRule, type ReplyLanguageEntry } from '../src/utils/reply-language'
+import { buildPrompt, placeNameRule } from '../src/utils/prompt-builder'
 import { env } from '../src/config/env'
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -487,9 +497,9 @@ check('(g) the controller passes each handler\'s paths and the memory job warms 
 /** The real module, so a scenario can run the real code and a bite can run a
  *  mutated copy through exactly the same assertions. */
 type ServiceModule = typeof import('../src/services/archive-language.service')
-const realService = { localizeArchive, fillArchiveTexts, classifyArchiveGenders, GENDER_UNASKED, searchShownMemories } satisfies Pick<
+const realService = { localizeArchive, fillArchiveTexts, classifyArchiveGenders, GENDER_UNASKED, searchShownMemories, placeNameGlossary } satisfies Pick<
   ServiceModule,
-  'localizeArchive' | 'fillArchiveTexts' | 'classifyArchiveGenders' | 'GENDER_UNASKED' | 'searchShownMemories'
+  'localizeArchive' | 'fillArchiveTexts' | 'classifyArchiveGenders' | 'GENDER_UNASKED' | 'searchShownMemories' | 'placeNameGlossary'
 >
 
 /** es relationships, Mara known female, everything but her own fields cached. */
@@ -838,6 +848,135 @@ check('(p) the controller searches what is shown for pt/es, and keeps the $text 
   assert.ok(body.includes('q: query.q'), 'the English and group save still pass q to $text')
 })
 
+// ── (q) the place-name glossary the narrator gets ──────────────────────────
+const PLACE_NAMES_FIXTURE = ['The Lantern Room', 'The Harbor', '  The Harbor ', '', '   ', 'The Market']
+
+/** (q)'s assertions, so a bite runs them against a mutant. */
+async function placeNameScenario(service: Pick<ServiceModule, 'placeNameGlossary'>): Promise<void> {
+  // No entry: no read at all.
+  let primeCalls = 0
+  let fillCalls = 0
+  const none = await service.placeNameGlossary('000000000000000000000001', undefined, ['The Harbor'], {
+    prime: async () => { primeCalls++ },
+    fill: () => { fillCalls++ },
+  })
+  assert.deepEqual(none, [], 'an English/unset save has no glossary')
+  assert.equal(primeCalls, 0, 'an English save primes nothing')
+  assert.equal(fillCalls, 0, 'an English save fills nothing')
+
+  // es: one cached hit is a pair; a miss and a same-as-source hit are one fill.
+  const { prime, calls } = mapPrime(new Map([
+    [cacheInput(es(), 'The Lantern Room'), 'La Sala del Farol'],
+    [cacheInput(es(), 'The Harbor'), 'The Harbor'],
+  ]))
+  const filled: ArchiveFillItem[][] = []
+  const out = await service.placeNameGlossary('000000000000000000000001', es(), PLACE_NAMES_FIXTURE, {
+    prime,
+    fill: (_id, _entry, items) => { filled.push(items) },
+  })
+  assert.deepEqual(out, [{ name: 'The Lantern Room', shown: 'La Sala del Farol' }], 'one cached hit is one pair')
+  assert.equal(calls.length, 1, 'exactly one prime')
+  assert.deepEqual(calls[0], ['The Lantern Room', 'The Harbor', 'The Market'], 'blanks and duplicates are dropped, in order')
+  assert.deepEqual(filled, [['The Harbor', 'The Market']], 'the miss and the same-as-source hit go to one fill')
+
+  // The cap: never more than 30 names in one read.
+  const many = Array.from({ length: 40 }, (_, index) => `Place ${index}`)
+  const capped = mapPrime(new Map())
+  await service.placeNameGlossary('000000000000000000000001', es(), many, { prime: capped.prime, fill: () => {} })
+  assert.equal(capped.calls.length, 1, 'one prime for the cap too')
+  assert.equal(capped.calls[0].length, 30, 'the glossary carries the first 30 names')
+
+  // A throwing read is no glossary, never a failed turn.
+  const thrown = await service.placeNameGlossary('000000000000000000000001', es(), ['The Harbor'], {
+    prime: async () => { throw new Error('cache down') },
+  })
+  assert.deepEqual(thrown, [], 'a failed read is no glossary')
+}
+
+check('(q) placeNameGlossary reads the Places tab names, in order, capped, never throwing', async () => {
+  await placeNameScenario(realService)
+})
+
+// ── (r) the glossary line ──────────────────────────────────────────────────
+check('(r) placeNameRule is empty for no pairs and the exact sentence otherwise', () => {
+  assert.equal(placeNameRule([]), '', 'no pairs is no line')
+  assert.equal(
+    placeNameRule([
+      { name: 'The Lantern Room', shown: 'La Sala del Farol' },
+      { name: 'The Harbor', shown: 'El Puerto' },
+    ]),
+    'PLACE NAMES: the player reads these places by these names. Whenever one of these places is named in the prose, use exactly this name, never another translation: "The Lantern Room" → "La Sala del Farol"; "The Harbor" → "El Puerto".',
+  )
+})
+
+// ── (s) the prompt and the worker wire the glossary in ─────────────────────
+const promptBuilderSource = readFileSync(`${root}/src/utils/prompt-builder.ts`, 'utf8')
+const generationSource = readFileSync(`${root}/worker/processors/generation.processor.ts`, 'utf8')
+
+/** (s)'s assertions, so a bite runs them against a mutated source. */
+function glossaryWiring(promptSource: string, workerSource: string): void {
+  const block = section(promptSource, 'if (input.replyLanguage) {', "markMessagePart('reply_language')")
+  assert.ok(block.includes('replyLanguageRule(input.replyLanguage)'), 'the language rule is the message')
+  assert.ok(block.includes('placeNameRule('), 'the place glossary joins the same message')
+  assert.ok(
+    promptSource.includes('export function placeNameRule(pairs: ReadonlyArray<{ name: string; shown: string }>): string'),
+    'placeNameRule is exported',
+  )
+
+  const places = workerSource.indexOf('const allKnownPlacesPromise')
+  const glossary = workerSource.indexOf('const placeNamesPromise')
+  const prompt = workerSource.indexOf('const prompt = buildPrompt({')
+  assert.ok(places > 0, 'the places read is missing')
+  assert.ok(glossary > places, 'the glossary must start from the places read')
+  assert.ok(glossary < prompt, 'the glossary must start before the prompt is built')
+  assert.ok(workerSource.includes("from '../../src/services/archive-language.service'"), 'the worker does not import the glossary')
+  const awaitLine = workerSource.split('\n').find((line) => line.includes('await placeNamesPromise'))
+  assert.ok(awaitLine, 'the glossary is never awaited')
+  assert.ok(awaitLine.includes('turnReplyLanguage ?'), 'the glossary is awaited only on a non-English turn')
+}
+
+check('(s) the prompt joins the glossary to the language rule and the worker starts it early', () => {
+  glossaryWiring(promptBuilderSource, generationSource)
+})
+
+// ── (t) the built prompt, English byte-identical, es carries the glossary ───
+// The smallest valid input another audit builds is `basePromptInput` in
+// scripts/reply-language-audit.ts; it is not exported, so its shape is copied.
+function basePromptInput() {
+  return {
+    seedPrompt: 'A quiet inn at the edge of the pines.',
+    isSentient: false,
+    worldState: {},
+    activeFlags: {},
+    globalLore: '',
+    retrievedLore: [],
+    retrievedMemories: [],
+    sceneSummary: null,
+    recentEvents: [],
+    userMessage: 'I sit down by the fire.',
+    maxTokens: 1000,
+    proseOnly: true,
+  } as const
+}
+
+check('(t) an English prompt is byte-identical and an es prompt carries the glossary', () => {
+  const pairs = [{ name: 'The Lantern Room', shown: 'La Sala del Farol' }]
+  const english = buildPrompt(basePromptInput())
+  const englishWithNames = buildPrompt({ ...basePromptInput(), placeNames: pairs })
+  assert.deepEqual(englishWithNames.messages, english.messages, 'an English prompt never gains the glossary')
+  assert.deepEqual(englishWithNames.parts, english.parts, 'and no part moves')
+
+  const withPairs = buildPrompt({ ...basePromptInput(), replyLanguage: es(), placeNames: pairs })
+  const systems = withPairs.messages.filter((message) => message.role === 'system')
+  const last = systems[systems.length - 1].content
+  assert.ok(last.includes('PLACE NAMES:'), 'the last system message carries the glossary')
+  assert.ok(last.endsWith(placeNameRule(pairs)), 'the glossary is the last thing the narrator reads')
+
+  const noPairs = buildPrompt({ ...basePromptInput(), replyLanguage: es() })
+  const noPairsLast = noPairs.messages[noPairs.messages.length - 2]
+  assert.equal(noPairsLast.content, replyLanguageRule(es()), 'without pairs the message is exactly the language rule')
+})
+
 // ── bites: each rule, removed, must make its check fail ────────────────────
 function replaceOnce(source: string, from: string, to: string, label: string): string {
   const parts = source.split(from)
@@ -1019,6 +1158,36 @@ async function runBites(): Promise<void> {
       caught = true
     }
     bite('the English haystack', caught)
+  }
+
+  // (q) The shown check removed: a hit answered with itself becomes a pair
+  // instead of a miss, so the glossary and the fill both move.
+  {
+    const noShownCheck = replaceOnce(
+      service,
+      "typeof rendered === 'string' && rendered !== name",
+      "typeof rendered === 'string'",
+      'the shown check',
+    )
+    const mutant = await mutatedService(noShownCheck)
+    let caught = false
+    try {
+      await placeNameScenario(mutant)
+    } catch {
+      caught = true
+    }
+    bite('the shown check', caught)
+  }
+
+  // (s) The conditional await removed: an English turn waits on the glossary.
+  {
+    const unconditional = replaceOnce(
+      generationSource,
+      'const placeNames = turnReplyLanguage ? await placeNamesPromise : []',
+      'const placeNames = await placeNamesPromise',
+      'the conditional await',
+    )
+    bite('the conditional await', throwsLike(() => glossaryWiring(promptBuilderSource, unconditional)))
   }
 }
 

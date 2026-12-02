@@ -626,6 +626,55 @@ export async function warmArchiveTexts(
   }
 }
 
+/** Most place names one glossary line carries. */
+const PLACE_GLOSSARY_CAP = 30
+
+/**
+ * The place names the player reads in the Places tab, read from the same cache
+ * as the Archive overlay, so the narrator can use the one name the player sees
+ * instead of translating the English name afresh every turn. ONE read, never a
+ * model call: a miss is no pair for this turn and is filled in the background
+ * for the next one. Never throws.
+ */
+export async function placeNameGlossary(
+  instanceId: string,
+  entry: ReplyLanguageEntry | undefined,
+  names: readonly string[],
+  deps: { prime?: typeof primeAuthoredWarm; fill?: typeof fillArchiveTexts } = {},
+): Promise<Array<{ name: string; shown: string }>> {
+  if (!entry) return []
+  try {
+    const wanted: string[] = []
+    const seen = new Set<string>()
+    for (const raw of names) {
+      const name = typeof raw === 'string' ? raw.trim() : ''
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      wanted.push(name)
+      if (wanted.length >= PLACE_GLOSSARY_CAP) break
+    }
+    if (!wanted.length) return []
+
+    const warm: AuthoredLanguageWarm = newAuthoredWarm()
+    await (deps.prime ?? primeAuthoredWarm)(entry, wanted, warm)
+
+    const pairs: Array<{ name: string; shown: string }> = []
+    const misses: string[] = []
+    for (const name of wanted) {
+      const rendered = warm.values.get(cacheInput(entry, name))
+      // An unanswered name and one answered with itself (English) are the same:
+      // no pair, and the fill asks again in the background.
+      if (typeof rendered === 'string' && rendered !== name) pairs.push({ name, shown: rendered })
+      else misses.push(name)
+    }
+    if (misses.length) (deps.fill ?? fillArchiveTexts)(instanceId, entry, misses)
+    return pairs
+  } catch (err) {
+    log.warn('archive_language.place_glossary_failed', { error: (err as Error).message })
+    return []
+  }
+}
+
 /** Evidence, joined, for one card: enough to see how the story addresses them. */
 const GENDER_EVIDENCE_CAP = 900
 
