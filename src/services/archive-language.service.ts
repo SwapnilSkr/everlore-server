@@ -187,6 +187,54 @@ export function replaceArchiveTexts<T>(value: T, paths: readonly string[], shown
   return next as T
 }
 
+/** The words of a text, accent-folded and lowercased, so "Faró" and "faro"
+ *  are the same word. Nothing but letters and digits survives. */
+export function searchWords(text: string): string[] {
+  return text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+}
+
+/**
+ * Search the memories the player actually sees (§4.0 of
+ * `everlore-docs/phases/app-language.md`). The Mongo `$text` index is English,
+ * so in a pt/es save a typed "faro" would find nothing; this matches in code
+ * over the overlaid list instead, keeping the English text in the haystack so
+ * names and English words still match. A query term of three or more letters
+ * suppresses the shorter ones, because a short word would match everything.
+ */
+export function searchShownMemories<T extends {
+  text?: unknown
+  location_name?: unknown
+  subjects?: unknown
+  objects?: unknown
+  importance?: unknown
+}>(shown: T[], original: T[], q: string, limit = 100): T[] {
+  const unique = [...new Set(searchWords(q))]
+  const terms = unique.some((term) => term.length >= 3)
+    ? unique.filter((term) => term.length >= 3)
+    : unique
+  if (!terms.length) return []
+
+  const scored: Array<{ item: T; score: number; importance: number; index: number }> = []
+  for (let i = 0; i < shown.length; i++) {
+    const row = shown[i]
+    const source = original[i]
+    const subjects = Array.isArray(source.subjects) ? source.subjects : []
+    const objects = Array.isArray(source.objects) ? source.objects : []
+    const haystack = [row.text, row.location_name, source.text, source.location_name, ...subjects, ...objects]
+      .filter((value): value is string => typeof value === 'string')
+    const words = searchWords(haystack.join(' '))
+    let score = 0
+    for (const term of terms) {
+      if (words.some((word) => word.startsWith(term))) score++
+    }
+    if (score === 0) continue
+    const importance = typeof row.importance === 'number' ? row.importance : 0
+    scored.push({ item: row, score, importance, index: i })
+  }
+  scored.sort((a, b) => b.score - a.score || b.importance - a.importance || a.index - b.index)
+  return scored.slice(0, limit).map((entry) => entry.item)
+}
+
 /** Every record at a list path: a `name[]` path yields each element, a plain
  *  path yields the one object. Anything else is skipped silently. */
 function collectArchivePeople(value: unknown, path: string): Array<Record<string, unknown>> {

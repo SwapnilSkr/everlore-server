@@ -25,7 +25,13 @@
  *       cards are not sent; keys are code-minted; foreign keys and bad enums are
  *       dropped; 'unknown' is stored too; a failure returns what is known;
  *   (k) an English save never asks for a gender;
- *   (l) the card gender read: no ids is no read, and any failure is an empty map.
+ *   (l) the card gender read: no ids is no read, and any failure is an empty map;
+ *   (n) `searchWords` folds accents and lowercases, and a blank is nothing;
+ *   (o) the Echoes search runs over what is shown: prefixes, an English fallback,
+ *       names in `subjects`, the short-term drop, ranking, the source objects,
+ *       and the blank/no-match/limit rules;
+ *   (p) the controller searches in code only for a pt/es save, with one language
+ *       read, and keeps the `$text` path for English and groups.
  *
  * --bites mutates in-memory copies of the same source, one rule at a time, and
  * requires each mutant to make its check fail.
@@ -49,6 +55,8 @@ import {
   GENDER_UNASKED,
   localizeArchive,
   replaceArchiveTexts,
+  searchShownMemories,
+  searchWords,
   type ArchiveFillItem,
   type ArchiveLanguageDeps,
 } from '../src/services/archive-language.service'
@@ -479,9 +487,9 @@ check('(g) the controller passes each handler\'s paths and the memory job warms 
 /** The real module, so a scenario can run the real code and a bite can run a
  *  mutated copy through exactly the same assertions. */
 type ServiceModule = typeof import('../src/services/archive-language.service')
-const realService = { localizeArchive, fillArchiveTexts, classifyArchiveGenders, GENDER_UNASKED } satisfies Pick<
+const realService = { localizeArchive, fillArchiveTexts, classifyArchiveGenders, GENDER_UNASKED, searchShownMemories } satisfies Pick<
   ServiceModule,
-  'localizeArchive' | 'fillArchiveTexts' | 'classifyArchiveGenders' | 'GENDER_UNASKED'
+  'localizeArchive' | 'fillArchiveTexts' | 'classifyArchiveGenders' | 'GENDER_UNASKED' | 'searchShownMemories'
 >
 
 /** es relationships, Mara known female, everything but her own fields cached. */
@@ -760,6 +768,76 @@ check('(l) archiveGenders reads nothing for no ids, and an error is an empty map
   assert.equal(broken.size, 0, 'a bad id or a failed read is an empty map')
 })
 
+// ── (n)/(o) the Echoes search over what the player sees ────────────────────
+type SearchMemory = {
+  id: string
+  text?: string
+  location_name?: string | null
+  subjects?: string[]
+  objects?: string[]
+  importance?: number
+}
+
+/** Four memories as the Archive shows them (Spanish) and stores them (English). */
+const SEARCH_SHOWN: SearchMemory[] = [
+  { id: 'm1', text: 'El faro está frío.', location_name: 'El faro', importance: 3 },
+  { id: 'm2', text: 'Los faros brillan.', location_name: null, importance: 1 },
+  { id: 'm3', text: 'Una noche tranquila en el puerto.', location_name: 'El puerto', importance: 5 },
+  { id: 'm4', text: 'El barco zarpó al alba.', location_name: null, importance: 2 },
+]
+const SEARCH_ORIGINAL: SearchMemory[] = [
+  { id: 'm1', text: 'The lighthouse stands cold.', location_name: 'The lighthouse', subjects: ['Mara Vell'], objects: [], importance: 3 },
+  { id: 'm2', text: 'The lighthouses glow in the dark.', location_name: null, subjects: [], objects: [], importance: 1 },
+  { id: 'm3', text: 'A quiet night at the harbor.', location_name: 'The harbor', subjects: ['Tomas'], objects: [], importance: 5 },
+  { id: 'm4', text: 'The ship left at dawn.', location_name: null, subjects: [], objects: [], importance: 2 },
+]
+const searchIds = (rows: SearchMemory[]): string[] => rows.map((row) => row.id)
+
+/** (o)'s assertions, so a bite runs them against a mutant. */
+function assertSearchScenario(service: Pick<ServiceModule, 'searchShownMemories'>): void {
+  const search = (q: string, limit?: number) => service.searchShownMemories(SEARCH_SHOWN, SEARCH_ORIGINAL, q, limit)
+
+  assert.deepEqual(searchIds(search('faro')), ['m1', 'm2'], '"faro" matches "El faro" and "los faros" by prefix')
+  assert.deepEqual(searchIds(search('lighthouse')), ['m1', 'm2'], '"lighthouse" matches through the English original')
+  assert.deepEqual(searchIds(search('mara')), ['m1'], 'a name in subjects matches')
+  assert.deepEqual(searchIds(search('tomas')), ['m3'], 'a name in another subjects array matches')
+  assert.deepEqual(searchIds(search('el')), ['m3', 'm1', 'm4'], '"el" matches every memory containing it, by importance')
+  assert.deepEqual(searchIds(search('el faro')), searchIds(search('faro')), '"el faro" drops "el" and ranks by "faro" only')
+  assert.equal(searchIds(search('el faro')).includes('m3'), false, 'an "el"-only memory is not ranked')
+  assert.deepEqual(searchIds(search('faro brillan')), ['m2', 'm1'], 'a two-term match ranks above a one-term one')
+  assert.equal(search('faro')[0], SEARCH_SHOWN[0], 'the shown memory is returned')
+  assert.equal(search('faro')[1], SEARCH_SHOWN[1], 'the shown memory is returned')
+  assert.equal(search('faro').includes(SEARCH_ORIGINAL[0]), false, 'the original is never returned')
+  assert.deepEqual(search('unicornio'), [], 'no match is an empty list')
+  assert.deepEqual(search(''), [], 'a blank query is an empty list')
+  assert.deepEqual(search('   !!! '), [], 'a punctuation-only query is an empty list')
+  assert.deepEqual(searchIds(search('el', 1)), ['m3'], 'the limit keeps the highest-ranked only')
+  assert.deepEqual(searchIds(search('el', 2)), ['m3', 'm1'], 'the limit keeps the top two')
+}
+
+check('(n) searchWords folds accents and lowercases, and a blank is nothing', () => {
+  assert.deepEqual(searchWords('Faró, el FARO!'), ['faro', 'el', 'faro'], 'accents fold and case lowers')
+  assert.deepEqual(searchWords(''), [], 'a blank string has no words')
+  assert.deepEqual(searchWords('  ...  '), [], 'punctuation alone has no words')
+})
+
+check('(o) the Echoes search runs over what is shown', () => {
+  assertSearchScenario(realService)
+})
+
+// ── (p) the controller searches in code for pt/es and keeps $text otherwise ─
+check('(p) the controller searches what is shown for pt/es, and keeps the $text path', () => {
+  const body = section(controllerSource, 'getMemories: async (', 'getCalendar: async')
+  const languageLine = body.split('\n').find((line) => line.includes('archiveLanguageFor('))
+  assert.ok(languageLine, 'getMemories reads the save language when searching')
+  assert.ok(languageLine.includes('q ?'), 'the language read is guarded by q')
+  assert.equal(body.split('archiveLanguageFor(').length - 1, 1, 'exactly one language read in the handler')
+  assert.ok(body.includes('q: undefined'), 'the pt/es branch asks for every memory, not the $text matches')
+  assert.ok(body.includes('searchShownMemories('), 'the pt/es branch searches what is shown')
+  assert.ok(body.includes('language: async () => entry'), 'the overlay reuses the language already read')
+  assert.ok(body.includes('q: query.q'), 'the English and group save still pass q to $text')
+})
+
 // ── bites: each rule, removed, must make its check fail ────────────────────
 function replaceOnce(source: string, from: string, to: string, label: string): string {
   const parts = source.split(from)
@@ -903,6 +981,44 @@ async function runBites(): Promise<void> {
       caught = true
     }
     bite('the never-asked rule', caught)
+  }
+
+  // (a) The short-term drop removed: "el faro" ranks every memory that has "el".
+  {
+    const noDrop = replaceOnce(
+      service,
+      `unique.some((term) => term.length >= 3)
+    ? unique.filter((term) => term.length >= 3)
+    : unique`,
+      'unique',
+      'the short-term drop',
+    )
+    const mutant = await mutatedService(noDrop)
+    let caught = false
+    try {
+      assertSearchScenario(mutant)
+    } catch {
+      caught = true
+    }
+    bite('the short-term drop', caught)
+  }
+
+  // (b) The English haystack removed: "lighthouse" no longer matches anything.
+  {
+    const shownOnly = replaceOnce(
+      service,
+      'source.text, source.location_name, ...subjects, ...objects',
+      '',
+      'the English haystack',
+    )
+    const mutant = await mutatedService(shownOnly)
+    let caught = false
+    try {
+      assertSearchScenario(mutant)
+    } catch {
+      caught = true
+    }
+    bite('the English haystack', caught)
   }
 }
 

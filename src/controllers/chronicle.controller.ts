@@ -1,7 +1,7 @@
 import { reserveGuestTurn } from '../services/guest-policy'
 import type { AuthUser } from '../middleware/auth'
 import { memoryService } from '../services/memory.service'
-import { ARCHIVE_PATHS, ARCHIVE_PERSON_FIELDS, localizeArchive } from '../services/archive-language.service'
+import { ARCHIVE_PATHS, ARCHIVE_PERSON_FIELDS, archiveLanguageFor, localizeArchive, searchShownMemories } from '../services/archive-language.service'
 import { characterCodexService } from '../services/character-codex.service'
 import type { CharacterCodexDelta, RelationAssertion } from '../services/character-codex.service'
 import { memorySupersessionService } from '../services/memory-supersession.service'
@@ -93,6 +93,22 @@ export const chronicleController = {
     user: AuthUser | null
   }) => {
     if (!user) throw new HttpError(401, 'Unauthorized')
+    const q = typeof query.q === 'string' ? query.q.trim() : ''
+    const entry = q ? await archiveLanguageFor(params.instanceId) : undefined
+    if (q && entry) {
+      // The `$text` index is English, so a pt/es save is searched in code over
+      // the list the player is shown; one language read, not two.
+      const all = await memoryService.getMemories(params.instanceId, user.id, {
+        includeArchived: query.include_archived === true,
+        q: undefined,
+        type: query.type,
+        minImportance:
+          query.min_importance != null ? Number(query.min_importance) : undefined,
+        unresolved: query.unresolved === true,
+      })
+      const shown = await localizeArchive(params.instanceId, all, ARCHIVE_PATHS.memories, { language: async () => entry })
+      return searchShownMemories(shown as typeof all, all, q)
+    }
     return localizeArchive(params.instanceId, await memoryService.getMemories(params.instanceId, user.id, {
       includeArchived: query.include_archived === true,
       q: query.q,
