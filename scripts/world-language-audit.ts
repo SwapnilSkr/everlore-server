@@ -819,6 +819,10 @@ function soloFrameWiring(source: string) {
   const load = section(source, "case 'load_instance': {", 'ws.send(JSON.stringify({ type: \'instance_loaded\'')
   assert.ok(load.includes('!isGroup && responseState.template ? effectiveReplyLanguage(state.instance?.reply_language)'), 'a solo frame does not read the save\'s language')
   assert.ok(load.includes('localizeWorldTemplates([responseState.template], { entry: soloEntry'), 'a solo frame does not overlay its world')
+  // The prose links' shown names: read only for a pt/es solo save, from the
+  // tagged names, and sent only when there is a pair.
+  assert.match(load, /const entityNames = soloEntry && instanceId\s*\? await placeNameGlossary\(instanceId, soloEntry, responseState\.memories\.flatMap/, 'the tagged names are not read under the solo language alone')
+  assert.ok(load.includes('if (entityNames.length) responseState = { ...responseState, ...{ entity_names:'), 'an empty entity_names reaches the frame')
 }
 check('(z) a solo save\'s instance_loaded overlays its world summary in the save\'s language; a group never', () => {
   soloFrameWiring(playWsSource)
@@ -1144,6 +1148,10 @@ async function runBites(): Promise<void> {
     'the solo frame overlay',
   )
   bite('the solo frame overlay', throwsLike(() => soloFrameWiring(noSoloFrame)))
+
+  // The language guard removed: an English save reads the cache on every load.
+  const noEntityGuard = replaceOnce(playWsSource, 'const entityNames = soloEntry && instanceId', 'const entityNames = instanceId', 'the entity names guard')
+  bite('the entity names guard', throwsLike(() => soloFrameWiring(noEntityGuard)))
 
   // splitOnFailure ignored: a truncated chunk's items are never retried alone.
   const authored = readFileSync(`${root}/src/services/group-chat/authored-language.ts`, 'utf8')

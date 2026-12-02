@@ -6,6 +6,7 @@ import { generationService } from './generation.service'
 import { parsePlayerWorldAction } from '../utils/world-action'
 import { effectiveGroupReplyLanguage, effectiveReplyLanguage, liveFrameLanguage } from '../utils/reply-language'
 import { localizeWorldTemplates } from './world-language.service'
+import { placeNameGlossary } from './archive-language.service'
 import { verifyWsToken, type AuthUser } from '../middleware/auth'
 import { rateLimit } from '../middleware/rate-limit'
 import { log } from '../utils/logger'
@@ -24,6 +25,9 @@ import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../utils/adult-consent'
 /** Underlying Bun socket — stable identity; Elysia passes a new `ElysiaWS` wrapper per event. */
 type RawWs = { send: (data: string) => void }
 
+// The app links at most 40 tagged names; a few spare cover the ones it drops as
+// character names.
+const ENTITY_NAME_CAP = 60
 const activeConnections = new Map<string, Set<RawWs>>()
 /** Which save each socket is looking at, so a close can tell whether another
  *  socket of the same player still watches it. */
@@ -541,6 +545,15 @@ export const playWsService = {
           }
           // The same Story language fields `GET /instances/:id` sends, from the
           // same helper. A group's frame carries its own (group switch) pair.
+          // The prose links the names memories are tagged with, which are English;
+          // a pt/es save's prose names them the way the Places tab shows them.
+          // So the frame carries each tagged name's shown form (same cache, never
+          // waits; a miss stays English and fills for the next open). An English
+          // save makes no read and the frame stays byte-for-byte as it was.
+          const entityNames = soloEntry && instanceId
+            ? await placeNameGlossary(instanceId, soloEntry, responseState.memories.flatMap((memory) => [...(memory.subjects ?? []), ...(memory.objects ?? [])]), {}, ENTITY_NAME_CAP)
+            : []
+          if (entityNames.length) responseState = { ...responseState, ...{ entity_names: Object.fromEntries(entityNames.map(({ name, shown }) => [name, shown])) } }
           const storyFrame = { ...responseState, ...liveFrameLanguage(state.instance) }
           // Replies to concurrent loads can overtake each other, so a thread's answer names its thread.
           // Faces come from the template read on this request, so art published later still reaches an old save.

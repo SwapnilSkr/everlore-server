@@ -641,6 +641,7 @@ export async function placeNameGlossary(
   entry: ReplyLanguageEntry | undefined,
   names: readonly string[],
   deps: { prime?: typeof primeAuthoredWarm; fill?: typeof fillArchiveTexts } = {},
+  limit: number = PLACE_GLOSSARY_CAP,
 ): Promise<Array<{ name: string; shown: string }>> {
   if (!entry) return []
   try {
@@ -651,7 +652,7 @@ export async function placeNameGlossary(
       if (!name || seen.has(name)) continue
       seen.add(name)
       wanted.push(name)
-      if (wanted.length >= PLACE_GLOSSARY_CAP) break
+      if (wanted.length >= limit) break
     }
     if (!wanted.length) return []
 

@@ -885,6 +885,10 @@ async function placeNameScenario(service: Pick<ServiceModule, 'placeNameGlossary
   await service.placeNameGlossary('000000000000000000000001', es(), many, { prime: capped.prime, fill: () => {} })
   assert.equal(capped.calls.length, 1, 'one prime for the cap too')
   assert.equal(capped.calls[0].length, 30, 'the glossary carries the first 30 names')
+  // A caller's own cap (the play frame's tagged names) replaces the 30.
+  const wider = mapPrime(new Map())
+  await service.placeNameGlossary('000000000000000000000001', es(), many, { prime: wider.prime, fill: () => {} }, 35)
+  assert.equal(wider.calls[0].length, Math.min(35, many.length), 'the caller\'s cap is honoured')
 
   // A throwing read is no glossary, never a failed turn.
   const thrown = await service.placeNameGlossary('000000000000000000000001', es(), ['The Harbor'], {
