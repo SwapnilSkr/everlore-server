@@ -4,7 +4,8 @@ import { recordLastActive } from './last-active.service'
 import { getRedisClient, getRedisSubscriber } from '../config/redis'
 import { generationService } from './generation.service'
 import { parsePlayerWorldAction } from '../utils/world-action'
-import { effectiveGroupReplyLanguage, liveFrameLanguage } from '../utils/reply-language'
+import { effectiveGroupReplyLanguage, effectiveReplyLanguage, liveFrameLanguage } from '../utils/reply-language'
+import { localizeWorldTemplates } from './world-language.service'
 import { verifyWsToken, type AuthUser } from '../middleware/auth'
 import { rateLimit } from '../middleware/rate-limit'
 import { log } from '../utils/logger'
@@ -528,6 +529,15 @@ export const playWsService = {
           // null and the frame stays byte-for-byte as it was.
           if (isGroup) {
             responseState = { ...responseState, ...(groupFrameLanguageFields(state.instance) ?? {}) }
+          }
+          // A solo save's world summary (the realm screen's header) follows the
+          // save's own story language, as the Tomo del Saber beside it does: the
+          // socket carries no app language. Cache-first, never waits, and an
+          // English save makes no read and changes nothing.
+          const soloEntry = !isGroup && responseState.template ? effectiveReplyLanguage(state.instance?.reply_language) : undefined
+          if (soloEntry && responseState.template) {
+            const [shownTemplate] = await localizeWorldTemplates([responseState.template], { entry: soloEntry, requesterId: user.id })
+            responseState = { ...responseState, template: shownTemplate }
           }
           // The same Story language fields `GET /instances/:id` sends, from the
           // same helper. A group's frame carries its own (group switch) pair.

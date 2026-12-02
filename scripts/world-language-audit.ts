@@ -25,6 +25,7 @@
  *   (x) a list whose rows carry template summaries is overlaid once, in place,
  *       never a group row and never a null template;
  *   (y) the instance routes and both template public calls pass what they must.
+ *   (z) a solo save's opening frame shows its world in the save's language.
  *
  * --bites mutates in-memory copies of the same source, one rule at a time, and
  * requires each mutant to make its check fail.
@@ -812,6 +813,17 @@ check('(y) the instance handlers overlay their rows, and both template public ca
   assert.ok(getById.includes('sources: [template]'), 'the world detail does not pass its source')
 })
 
+// ── (z) a solo save's opening frame shows its world in the save's language ─
+const playWsSource = readFileSync(`${root}/src/services/play-ws.service.ts`, 'utf8')
+function soloFrameWiring(source: string) {
+  const load = section(source, "case 'load_instance': {", 'ws.send(JSON.stringify({ type: \'instance_loaded\'')
+  assert.ok(load.includes('!isGroup && responseState.template ? effectiveReplyLanguage(state.instance?.reply_language)'), 'a solo frame does not read the save\'s language')
+  assert.ok(load.includes('localizeWorldTemplates([responseState.template], { entry: soloEntry'), 'a solo frame does not overlay its world')
+}
+check('(z) a solo save\'s instance_loaded overlays its world summary in the save\'s language; a group never', () => {
+  soloFrameWiring(playWsSource)
+})
+
 // ── (l) the search row is written only when the shown text changed ─────────
 check('(l) storeWorldSearchText writes a changed row, skips English, keys on id:lang', async () => {
   const targetId = new ObjectId('000000000000000000000009')
@@ -1123,6 +1135,15 @@ async function runBites(): Promise<void> {
     'the group-row skip',
   )
   bite('the group-row skip', await biteGroupRowSkip(noGroupSkip))
+
+  // The solo frame overlay removed: the realm header stays English in a pt/es save.
+  const noSoloFrame = replaceOnce(
+    playWsSource,
+    'localizeWorldTemplates([responseState.template], { entry: soloEntry',
+    'Promise.resolve([responseState.template], { entry: soloEntry',
+    'the solo frame overlay',
+  )
+  bite('the solo frame overlay', throwsLike(() => soloFrameWiring(noSoloFrame)))
 
   // splitOnFailure ignored: a truncated chunk's items are never retried alone.
   const authored = readFileSync(`${root}/src/services/group-chat/authored-language.ts`, 'utf8')
