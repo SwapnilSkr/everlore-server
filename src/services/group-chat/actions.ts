@@ -28,7 +28,7 @@ export function validateGroupAction(kind: unknown, group: boolean, directWith: u
   if (kind !== 'action') throw new HttpError(400, 'That kind of message is not available.')
   if (!group) throw new HttpError(400, 'Actions are only available in group chats.')
   if (directWith !== undefined) throw new HttpError(400, 'An action is shared with everyone in the chat.')
-  if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new HttpError(400, 'Write an action between 1 and 4000 characters.')
+  if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new HttpError(400, 'Write an action between 1 and 4000 characters.', { code: 'action_length' })
 }
 
 export async function listGroupActions(instanceId: string, playerId: string, query: { before?: unknown; limit?: unknown }) {

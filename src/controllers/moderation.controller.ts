@@ -23,7 +23,7 @@ export const moderationController = {
     // one write a bad actor could use to bury the queue. Capped per account.
     const rl = await rateLimit(actor.id, 'content_report')
     if (!rl.allowed) {
-      throw new HttpError(429, 'You have filed a lot of reports recently. Try again later.')
+      throw new HttpError(429, 'You have filed a lot of reports recently. Try again later.', { code: 'try_shortly' })
     }
 
     return moderationService.report({

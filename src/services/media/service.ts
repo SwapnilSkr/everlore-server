@@ -81,28 +81,28 @@ export async function requestVoice(playerId: string, instanceId: string, eventId
     mongoColl.users().findOne({ _id: pid }, { projection: ADULT_CONSENT_PROJECTION }),
   ])
   if (!event || !template) throw new HttpError(404, 'That moment could not be found.')
-  if (!matureVoiceAllowed(event.nsfw_intent, adultAllowed(user))) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
-  if (!/^l\d+$/u.test(lineId)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
-  if (!detectSpokenLines(event.data.ai_response, event.data.player_spoken_input ?? event.data.player_input).some((l) => l.line_id === lineId)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+  if (!matureVoiceAllowed(event.nsfw_intent, adultAllowed(user))) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
+  if (!/^l\d+$/u.test(lineId)) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
+  if (!detectSpokenLines(event.data.ai_response, event.data.player_spoken_input ?? event.data.player_input).some((l) => l.line_id === lineId)) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   const lines = await attributeEvent(event, template.is_sentient, instance.persona_snapshot?.name)
   const line = lines.find((l) => l.line_id === lineId)
-  if (line?.voice?.status !== 'voiceable') throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+  if (line?.voice?.status !== 'voiceable') throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   const cards = await mongoColl.characters().find({ instance_id: iid, player_id: pid }).sort({ first_seen_sequence: 1 }).toArray()
   const card = resolveAttributedSpeaker(line.voice, cards, template.is_sentient, instance.persona_snapshot?.name)
   let voice: Awaited<ReturnType<typeof castCharacter>>
   try {
     voice = await lineVoice(instance, { ...event, data: { ...event.data, spoken_lines: lines } }, line, card)
     voiceCatalogue(voice.model)
-  } catch { throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' }) }
+  } catch { throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' }) }
   const revision = mediaRevision(event.data.ai_response, event.data.player_input)
   const key = `${eid}:${lineId}:${voice.voice_id}:${voice.model}`
   let asset = await mongoColl.mediaAssets().findOne({ cache_key: key })
   if (asset && asset.revision !== revision) {
     // The edit path invalidates old rows; never serve one while its purge is in flight.
-    throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+    throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   }
   if (asset) {
-    if (!await liveVoice(asset)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+    if (!await liveVoice(asset)) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
     return readyReply(asset) || { status: 'queued', media_id: asset._id.toHexString() }
   }
   const input = [...line.voice.tags, line.voice.spoken_text].join(' ')
@@ -112,14 +112,14 @@ export async function requestVoice(playerId: string, instanceId: string, eventId
   try { await mongoColl.mediaAssets().insertOne(asset) } catch (error) {
     if (!duplicateKey(error)) throw error
     const winner = await mongoColl.mediaAssets().findOne({ cache_key: key })
-    if (!winner || !await liveVoice(winner)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+    if (!winner || !await liveVoice(winner)) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
     return readyReply(winner) || { status: 'queued', media_id: winner._id.toHexString() }
   }
   try {
-    if (!await liveVoice(asset)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+    if (!await liveVoice(asset)) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
     if (!await reserveMedia({ ...asset, kind: 'voice' })) {
       await mongoColl.mediaAssets().deleteOne({ _id: asset._id })
-      throw new HttpError(429, 'Their voices rest until tomorrow.', { status: 'resting', kind: 'voice', resets_at: utcMediaDay().resets_at })
+      throw new HttpError(429, 'Their voices rest until tomorrow.', { code: 'voices_resting', status: 'resting', kind: 'voice', resets_at: utcMediaDay().resets_at })
     }
     await mediaEffects.enqueue(asset, instanceId)
   } catch (error) {

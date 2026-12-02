@@ -206,7 +206,7 @@ export const moderationService = {
     const reporter = parseObjectId(input.reporterId)
     const target = parseObjectId(input.targetId)
     if (input.details !== undefined && (typeof input.details !== 'string' || input.details.length > 1000)) {
-      throw new HttpError(400, 'Report details must be at most 1000 characters.')
+      throw new HttpError(400, 'Report details must be at most 1000 characters.', { code: 'report_too_long' })
     }
     if (input.targetType === 'group_line') {
       if (typeof input.characterId !== 'string' || !input.characterId.length || input.characterId.length > 64 ||
@@ -219,7 +219,7 @@ export const moderationService = {
     const details = String(input.details || '').trim()
 
     if (input.reason === 'other' && details.length === 0) {
-      throw new HttpError(400, 'Tell us what is wrong so we can act on this report.')
+      throw new HttpError(400, 'Tell us what is wrong so we can act on this report.', { code: 'report_needs_detail' })
     }
 
     const snapshot: ContentReportDoc['target_snapshot'] = {}

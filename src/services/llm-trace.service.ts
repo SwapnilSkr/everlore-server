@@ -120,10 +120,10 @@ export async function runBackgroundLLMTrace<T>(scope: LLMTraceScope & { event_id
   const playerId = player ? String(player) : undefined
   if (playerId && ObjectId.isValid(playerId)) {
     const account = await mongo.mongoColl.users().findOne({ _id: new ObjectId(playerId) })
-    if (!account) throw new HttpError(409, 'Your story is being saved. Please try again.')
+    if (!account) throw new HttpError(409, 'Your story is being saved. Please try again.', { code: 'story_busy' })
     if (account.guest) {
       guestLease = await beginGuestRequest(playerId, true)
-      if (!guestLease) throw new HttpError(409, 'Your story is being saved. Please try again.')
+      if (!guestLease) throw new HttpError(409, 'Your story is being saved. Please try again.', { code: 'story_busy' })
     }
   }
   try {

@@ -143,7 +143,7 @@ export const templateController = {
     }
     const rl = await rateLimit(user.id, 'image_generate')
     if (!rl.allowed) {
-      throw new HttpError(429, 'The portrait needs a moment. Try again shortly.')
+      throw new HttpError(429, 'The portrait needs a moment. Try again shortly.', { code: 'try_shortly' })
     }
     const reservation = await billingService.reserve(
       user.id,
@@ -175,7 +175,7 @@ export const templateController = {
     }
     const rl = await rateLimit(user.id, 'image_upload')
     if (!rl.allowed) {
-      throw new HttpError(429, 'Too many image uploads. Try again shortly.')
+      throw new HttpError(429, 'Too many image uploads. Try again shortly.', { code: 'try_shortly' })
     }
     return imageService.uploadUserImage(body.image)
   },
@@ -203,7 +203,7 @@ export const templateController = {
     }
     const rl = await rateLimit(user.id, 'autofill')
     if (!rl.allowed) {
-      throw new HttpError(429, 'The draft needs a moment. Try again shortly.')
+      throw new HttpError(429, 'The draft needs a moment. Try again shortly.', { code: 'try_shortly' })
     }
     const opts = {
       brief: body.brief,
@@ -247,12 +247,12 @@ export const templateController = {
     const names = new Set<string>()
     for (const person of body.people) {
       const name = person.name.trim().toLowerCase()
-      if (names.has(name)) throw new HttpError(400, 'Each person needs a different name.')
+      if (names.has(name)) throw new HttpError(400, 'Each person needs a different name.', { code: 'names_must_differ' })
       names.add(name)
     }
     const rl = await rateLimit(user.id, 'group_draft')
     if (!rl.allowed) {
-      throw new HttpError(429, 'The draft needs a moment. Try again shortly.')
+      throw new HttpError(429, 'The draft needs a moment. Try again shortly.', { code: 'try_shortly' })
     }
     const key = headers['x-idempotency-key'] || crypto.randomUUID()
     const reservations: Array<string | null> = []

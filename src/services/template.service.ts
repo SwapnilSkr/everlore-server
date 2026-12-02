@@ -357,7 +357,7 @@ export const templateService = {
       // Before the slug, the image and the insert: a refused group writes nothing.
       const gate = await checkGroupText(groupTextLines(data), { playerId: creatorId })
       if (!gate.ok) {
-        throw new HttpError(422, "Some lines in this group can't be saved. Change them and try again.", { paths: gate.paths })
+        throw new HttpError(422, "Some lines in this group can't be saved. Change them and try again.", { code: 'group_lines_refused', paths: gate.paths })
       }
     }
     // Characters may be stat-less; Worlds still require at least one stat.
@@ -475,7 +475,7 @@ export const templateService = {
         alreadyPassed: groupTextLines(existing).map((line) => line.text),
       })
       if (!gate.ok) {
-        throw new HttpError(422, "Some lines in this group can't be saved. Change them and try again.", { paths: gate.paths })
+        throw new HttpError(422, "Some lines in this group can't be saved. Change them and try again.", { code: 'group_lines_refused', paths: gate.paths })
       }
     }
     if (effectiveKind === 'world' && data.base_stats_template !== undefined) {
@@ -558,7 +558,7 @@ export const templateService = {
         : { $set: updateFields },
     )
     if (result.matchedCount === 0) {
-      throw new HttpError(409, 'This world changed while you were editing. Please reopen it.')
+      throw new HttpError(409, 'This world changed while you were editing. Please reopen it.', { code: 'world_changed' })
     }
 
     // An edit may have changed the text the calendar and opening place derive
@@ -584,7 +584,7 @@ export const templateService = {
     // read those faces before they open the room.
     if (template.kind === 'group' && visibility === 'public') {
       const faced = (template.seed_cast || []).every((member) => !!member.portrait?.asset_key)
-      if (!faced) throw new HttpError(422, 'Every person needs a face before this group can be shared.')
+      if (!faced) throw new HttpError(422, 'Every person needs a face before this group can be shared.', { code: 'group_needs_faces' })
     }
 
     const loreKey = idString(template._id)
@@ -601,7 +601,7 @@ export const templateService = {
       update as UpdateFilter<WorldTemplateDoc>,
     )
     if (result.matchedCount === 0) {
-      throw new HttpError(409, 'This world changed while you were sharing it. Please reopen it.')
+      throw new HttpError(409, 'This world changed while you were sharing it. Please reopen it.', { code: 'world_changed' })
     }
     return {
       success: true,

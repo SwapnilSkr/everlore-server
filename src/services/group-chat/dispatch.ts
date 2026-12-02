@@ -29,7 +29,7 @@ export async function dispatchGroupTurn(params: {
   const redis = getRedisClient()
   const key = generationLockKey(playerId, instanceId)
   const turnId = params.turnId ?? crypto.randomUUID()
-  if (!await acquireGenerationTurn(redis, key, turnId, directWith === undefined)) throw new HttpError(409, 'This chat is finishing a reply. Try again in a moment.')
+  if (!await acquireGenerationTurn(redis, key, turnId, directWith === undefined)) throw new HttpError(409, 'This chat is finishing a reply. Try again in a moment.', { code: 'story_busy' })
   let claimed = false
   let reservation: string | null = null
   try {

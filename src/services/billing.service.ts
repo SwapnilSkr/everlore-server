@@ -540,7 +540,7 @@ export const billingService = {
     if (!product) throw new HttpError(400, 'Unknown Everlore product')
     const existing = await purchases().findOne({ provider: 'google_play', purchase_token: verified.purchaseToken })
     if (existing && existing.player_id.toString() !== playerOid.toString()) {
-      throw new HttpError(409, 'This Google Play purchase belongs to another Everlore account')
+      throw new HttpError(409, 'This Google Play purchase belongs to another Everlore account', { code: 'purchase_other_account' })
     }
 
     await purchases().updateOne(

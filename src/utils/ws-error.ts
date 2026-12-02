@@ -3,7 +3,11 @@ import { StoryRestingError } from './story-resting-error'
 import { log } from './logger'
 
 /** What a socket client is allowed to be told about a failure. */
-export type ClientError = { code: string; message: string; resets_at?: string }
+/**
+ * `reason` is the service's own machine code (`details.code`) when it set one, so
+ * the app can word the failure in its own language instead of showing `message`.
+ */
+export type ClientError = { code: string; message: string; resets_at?: string; reason?: string }
 
 /**
  * Codes the play socket can emit for an authored failure, derived from the
@@ -44,9 +48,10 @@ export function toClientError(err: unknown, context: Record<string, unknown> = {
     return { code: 'STORY_RESTING', message: err.message, resets_at: err.resetsAt }
   }
   if (err instanceof HttpError) {
-    if (err.statusCode === 403 && err.details?.code === 'sign_in_required') return { code: 'SIGN_IN_REQUIRED', message: err.message }
+    const reason = typeof err.details?.code === 'string' ? { reason: err.details.code } : {}
+    if (err.statusCode === 403 && err.details?.code === 'sign_in_required') return { code: 'SIGN_IN_REQUIRED', message: err.message, ...reason }
     const code = CODE_BY_STATUS[err.statusCode]
-    if (code) return { code, message: err.message }
+    if (code) return { code, message: err.message, ...reason }
   }
   log.error('ws.error.internal', {
     ...context,

@@ -45,7 +45,7 @@ export async function requestGroupFace(
   const entry = template.seed_cast?.[index]
   if (!entry) throw new HttpError(404, 'That person could not be found.')
   const appearance = (entry.appearance || '').trim()
-  if (!appearance) throw new HttpError(422, 'This moment stays unseen.')
+  if (!appearance) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen' })
   const revision = mediaRevision(appearance, GROUP_FACE_REVISION_INPUT)
   // A face already painted from this look is kept: it costs nothing and takes
   // no slot. An explicit repaint never reads it.
@@ -67,7 +67,7 @@ export async function requestGroupFace(
     source: 'generated', model, cache_key: key, revision, input: appearance.slice(0, 500),
     cost_usd: 0.009, cost_source: 'catalogue', status: 'queued', art_style: GROUP_FACE_STYLE.key,
   })
-  if (!asset) throw new HttpError(422, 'This moment stays unseen.')
+  if (!asset) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen' })
   if (asset.status === 'ready' && asset.url && asset.template_id?.equals(tid)) {
     return { status: 'ready', url: asset.url }
   }

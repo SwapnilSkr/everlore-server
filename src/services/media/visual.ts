@@ -642,7 +642,7 @@ export async function requestPortrait(
     cost_usd: 0.009, cost_source: 'catalogue', status: 'queued',
     ...(style.key !== PAINTED_STYLE_KEY ? { art_style: style.key } : {}),
   })
-  if (!asset) throw new HttpError(422, 'This moment stays unseen.', { status: 'unseen' })
+  if (!asset) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen', status: 'unseen' })
   if (asset.status === 'ready' && asset.url) return { status: 'ready', url: asset.url }
   const row = asset
   if (!await reserveMedia({ _id: row._id, player_id: pid, instance_id: iid, kind })) {
@@ -774,7 +774,7 @@ export async function requestPersonaPortrait(
   const persona = await mongoColl.personas().findOne({ _id: parseObjectId(personaId), player_id: pid })
   if (!persona) throw new HttpError(404, 'That face could not be found.')
   const appearance = (persona.description || '').trim()
-  if (!appearance) throw new HttpError(422, 'This moment stays unseen.')
+  if (!appearance) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen' })
   let style = resolveMediaStyle(persona.last_art_style)
   if (opts.instanceId) {
     const instance = await mongoColl.worldInstances().findOne({ _id: parseObjectId(opts.instanceId), player_id: pid })
@@ -801,7 +801,7 @@ export async function requestPersonaPortrait(
     cost_usd: 0.009, cost_source: 'catalogue', status: 'queued',
     ...(style.key !== PAINTED_STYLE_KEY ? { art_style: style.key } : {}),
   })
-  if (!asset) throw new HttpError(422, 'This moment stays unseen.')
+  if (!asset) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen' })
   if (asset.status === 'ready' && asset.url && asset.persona_id?.equals(persona._id)) {
     return { status: 'ready', url: asset.url }
   }
@@ -993,7 +993,7 @@ export async function requestPicture(playerId: string, instanceId: string, event
     source: 'generated', model, cache_key: key, revision,
     input: event!.data.ai_response.slice(0, 500), cost_usd: 0.009, cost_source: 'catalogue', status: 'queued',
   })
-  if (!asset) throw new HttpError(422, 'This moment stays unseen.')
+  if (!asset) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen' })
   if (asset.status === 'ready' && asset.url && await liveMedia(asset)) return { status: 'ready', url: asset.url }
   if (!await reserveMedia({ _id: asset._id, player_id: pid, instance_id: iid, event_id: asset.event_id, kind: 'picture' })) {
     await mongoColl.mediaAssets().deleteOne({ _id: asset._id })
@@ -1200,11 +1200,11 @@ export async function ensureVoiceReady(
 ): Promise<VoiceClip> {
   const { pid, iid, instance, template, user, event } = await loadContext(playerId, instanceId, eventId)
   if (!matureVoiceAllowed(event!.nsfw_intent, adultAllowed(user))) {
-    throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+    throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   }
   const lines = await attributeEvent(event!, template.is_sentient, instance.persona_snapshot?.name)
   const line = lines.find((l) => l.line_id === lineId)
-  if (line?.voice?.status !== 'voiceable') throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+  if (line?.voice?.status !== 'voiceable') throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   const cards = await mongoColl.characters().find({ instance_id: iid, player_id: pid }).sort({ first_seen_sequence: 1 }).toArray()
   const card = resolveAttributedSpeaker(line.voice, cards, template.is_sentient, instance.persona_snapshot?.name)
   const voice = await lineVoice(instance, { ...event!, data: { ...event!.data, spoken_lines: lines } }, line, card)
@@ -1244,15 +1244,15 @@ export async function requestVideo(playerId: string, instanceId: string, eventId
   if (!mediaEnabled('video')) throw new HttpError(404, 'That moment could not be found.')
   const { pid, iid, instance, template, user, event } = await loadContext(playerId, instanceId, eventId)
   if (!matureVoiceAllowed(event!.nsfw_intent, adultAllowed(user))) {
-    throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+    throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   }
-  if (!/^l\d+$/u.test(lineId)) throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+  if (!/^l\d+$/u.test(lineId)) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   if (!detectSpokenLines(event!.data.ai_response, event!.data.player_spoken_input ?? event!.data.player_input).some((l) => l.line_id === lineId)) {
-    throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+    throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   }
   const lines = await attributeEvent(event!, template.is_sentient, instance.persona_snapshot?.name)
   const line = lines.find((l) => l.line_id === lineId)
-  if (line?.voice?.status !== 'voiceable') throw new HttpError(422, 'This line stays quiet.', { status: 'unvoiceable' })
+  if (line?.voice?.status !== 'voiceable') throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet', status: 'unvoiceable' })
   const cards = await mongoColl.characters().find({ instance_id: iid, player_id: pid }).sort({ first_seen_sequence: 1 }).toArray()
   const card = resolveAttributedSpeaker(line.voice, cards, template.is_sentient, instance.persona_snapshot?.name)
   const voice = await lineVoice(instance, { ...event!, data: { ...event!.data, spoken_lines: lines } }, line, card)
@@ -1272,7 +1272,7 @@ export async function requestVideo(playerId: string, instanceId: string, eventId
     cache_key: key, revision, input: line.voice.spoken_text.slice(0, 400),
     cost_usd: 0.65, cost_source: 'catalogue', status: 'queued',
   })
-  if (!asset) throw new HttpError(422, 'This moment stays unseen.')
+  if (!asset) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen' })
   if (asset.status === 'ready' && asset.url && await liveMedia(asset)) {
     return { status: 'ready', url: asset.url, ...(asset.duration_ms ? { duration_ms: asset.duration_ms } : {}) }
   }
@@ -1298,7 +1298,7 @@ export async function requestTurnVideo(playerId: string, instanceId: string, eve
     source: 'generated', model: sceneModel(), cache_key: key, revision, input: event!.data.ai_response.slice(0, 1500),
     cost_usd: 0.3, cost_source: 'catalogue', status: 'queued',
   })
-  if (!asset) throw new HttpError(422, 'This moment stays unseen.')
+  if (!asset) throw new HttpError(422, 'This moment stays unseen.', { code: 'moment_unseen' })
   if (asset.status === 'ready' && asset.url && await liveMedia(asset)) return { status: 'ready', url: asset.url }
   if (!await reserveMedia({ _id: asset._id, player_id: pid, instance_id: iid, event_id: event!._id, kind: 'video' })) {
     await mongoColl.mediaAssets().deleteOne({ _id: asset._id })

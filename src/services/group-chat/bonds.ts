@@ -172,6 +172,6 @@ export async function setGroupBonds(instanceId: string, playerId: string, charac
     return current.relationship
   }) } catch (error) {
     if (error instanceof HttpError) throw error
-    throw new HttpError(409, 'The chat is still settling. Try again in a moment.')
+    throw new HttpError(409, 'The chat is still settling. Try again in a moment.', { code: 'story_busy' })
   }
 }

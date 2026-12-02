@@ -23,7 +23,7 @@ export const authController = {
   guest: async ({ body, jwt, address, sessionUserId, sessionToken }: { body: { install_id: string }; jwt: JwtApi; address: string; sessionUserId?: string; sessionToken?: string }) => {
     const byIp = await rateLimit(address, 'guest_ip')
     const byInstall = await rateLimit(body.install_id, 'guest_install')
-    if (!byIp.allowed || !byInstall.allowed) throw new HttpError(429, 'Please wait before beginning another story.')
+    if (!byIp.allowed || !byInstall.allowed) throw new HttpError(429, 'Please wait before beginning another story.', { code: 'try_shortly' })
     const userDoc = await guestService.create(body.install_id, sessionUserId)
     const token = sessionToken && sessionUserId === idString(userDoc._id) ? sessionToken : await jwt.sign(authService.toJwtPayload(userDoc))
     return { token, user: authService.serializeUser(userDoc) }
@@ -40,7 +40,7 @@ export const authController = {
   login: async ({ body, jwt }: { body: { email: string; password: string }; jwt: JwtApi }) => {
     const rl = await rateLimit(body.email, 'auth_attempt')
     if (!rl.allowed) {
-      throw new HttpError(429, 'Too many login attempts. Please try again later.')
+      throw new HttpError(429, 'Too many login attempts. Please try again later.', { code: 'try_shortly' })
     }
 
     const userDoc = await authService.authenticatePassword(body)

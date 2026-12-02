@@ -111,7 +111,7 @@ export async function attributeEvent(event: WorldEventDoc, isSentient: boolean, 
       }
       await Bun.sleep(125)
     }
-    throw new HttpError(422, 'This line stays quiet.')
+    throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet' })
   }
   const candidates = claimed.data.spoken_lines || []
   let lines = candidates.map((l) => ({ ...l, voice: { status: 'unvoiceable' as const } })) as SpokenLine[]
@@ -166,6 +166,6 @@ export async function attributeEvent(event: WorldEventDoc, isSentient: boolean, 
   const saved = await mongoColl.events().updateOne({ ...filter, 'data.voice_attribution.status': 'processing' }, { $set: {
     'data.spoken_lines': lines, 'data.voice_attribution.status': 'done', 'data.voice_attribution.rule_version': ATTRIBUTION_RULE_VERSION,
   } })
-  if (!saved.modifiedCount) throw new HttpError(422, 'This line stays quiet.')
+  if (!saved.modifiedCount) throw new HttpError(422, 'This line stays quiet.', { code: 'line_quiet' })
   return lines
 }

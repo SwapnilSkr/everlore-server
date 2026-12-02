@@ -170,7 +170,7 @@ export const imageService = {
   async uploadUserImage(file: File): Promise<{ url: string; key: string }> {
     const input = Buffer.from(await file.arrayBuffer())
     if (!input.length || input.length > 15 * 1024 * 1024) {
-      throw new HttpError(400, 'Choose a PNG, JPEG, WebP, or HEIC image up to 15 MB')
+      throw new HttpError(400, 'Choose a PNG, JPEG, WebP, or HEIC image up to 15 MB', { code: 'image_invalid' })
     }
 
     let image: sharp.Sharp
@@ -178,11 +178,11 @@ export const imageService = {
       image = sharp(input, { limitInputPixels: 40_000_000 }).rotate()
       const metadata = await image.metadata()
       if (!['jpeg', 'png', 'webp', 'heif'].includes(metadata.format || '')) {
-        throw new HttpError(400, 'Choose a PNG, JPEG, WebP, or HEIC image')
+        throw new HttpError(400, 'Choose a PNG, JPEG, WebP, or HEIC image', { code: 'image_invalid' })
       }
     } catch (error) {
       if (error instanceof HttpError) throw error
-      throw new HttpError(400, 'That image could not be read. Choose a PNG, JPEG, WebP, or HEIC image')
+      throw new HttpError(400, 'That image could not be read. Choose a PNG, JPEG, WebP, or HEIC image', { code: 'image_invalid' })
     }
 
     try {

@@ -143,7 +143,7 @@ async function startSelfie(playerId: string, instanceId: string, eventId: string
       character_id: line.character_id, ...(asset.direct_with === undefined ? {} : { directWith: asset.direct_with }), selfie }).catch(() => {})
     if (!reserved) {
       await mongoColl.mediaAssets().deleteOne({ _id: asset._id })
-      throw new HttpError(429, 'The painter rests until tomorrow.', { status: 'resting', kind: 'picture', resets_at: selfie.resets_at })
+      throw new HttpError(429, 'The painter rests until tomorrow.', { code: 'painter_resting', status: 'resting', kind: 'picture', resets_at: selfie.resets_at })
     }
     await visualEffects.enqueue('picture', asset, instanceId)
     return reply(asset)

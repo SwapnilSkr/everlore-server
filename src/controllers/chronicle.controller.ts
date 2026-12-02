@@ -48,7 +48,7 @@ async function withChronicleEdit<T>(
   const lockKey = generationLockKey(playerId, idString(target.instance_id))
   const token = `edit:${randomUUID()}`
   if (!await pastReplayTail(redis, lockKey, () => redis.set(lockKey, token, 'EX', GENERATION_LOCK_TTL_SECONDS, 'NX'), options)) {
-    throw new HttpError(409, 'Another story operation is still in progress. Please wait for it to finish.')
+    throw new HttpError(409, 'Another story operation is still in progress. Please wait for it to finish.', { code: 'story_busy' })
   }
   const stopHeartbeat = startGenerationLockHeartbeat(redis, lockKey, token)
   try { return await work() } finally {
@@ -690,7 +690,7 @@ export const chronicleController = {
       'NX',
     ))
     if (!acquired) {
-      throw new HttpError(409, 'Another story operation is still in progress. Please wait for it to finish.')
+      throw new HttpError(409, 'Another story operation is still in progress. Please wait for it to finish.', { code: 'story_busy' })
     }
 
     // A rewind may rebuild several projections and outlive the normal dispatch

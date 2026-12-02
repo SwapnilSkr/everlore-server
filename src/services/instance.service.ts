@@ -105,7 +105,7 @@ export const instanceService = {
         group_template_id: { $exists: false },
       })
       if (instanceCount >= limits.max_instances) {
-        throw new HttpError(403, 'You are already keeping as many worlds as this membership allows.')
+        throw new HttpError(403, 'You are already keeping as many worlds as this membership allows.', { code: 'world_limit' })
       }
     }
 
@@ -221,7 +221,7 @@ export const instanceService = {
       await worldInstances().insertOne(instance)
     } catch (error) {
       if (template.kind === 'group' && (error as { code?: number }).code === 11000) {
-        throw new HttpError(409, 'This chat is opening. Try again in a moment.')
+        throw new HttpError(409, 'This chat is opening. Try again in a moment.', { code: 'story_busy' })
       }
       throw error
     }
