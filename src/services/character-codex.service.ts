@@ -13,6 +13,7 @@ import { idString, parseObjectId } from '../utils/mongo-id'
 import { HttpError } from '../utils/http-error'
 import type { WorldFactSource } from '../utils/world-authority'
 import { isAbstractNonPersonTerm, isLabelLike } from '../utils/person-identity'
+import { effectiveReplyLanguage } from '../utils/reply-language'
 import { isTurnEvidence } from './media/detection'
 import {
   relationshipBaseline,
@@ -305,10 +306,11 @@ function normalizeState(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
-function materializeInteractionHints(
+export function materializeInteractionHints(
   drafts: InteractionHintDraft[] | undefined,
   characterName: string,
   states: string[],
+  hintFrame?: string,
 ): CharacterInteractionHint[] | undefined {
   if (drafts == null) return undefined
   const knownStates = new Set(states.map(normalizeState).filter(Boolean))
@@ -333,7 +335,7 @@ function materializeInteractionHints(
     seen.add(key)
     hints.push({
       label,
-      draft: `*I turn to ${characterName}.* "${question}" `,
+      draft: `${hintFrame ? hintFrame.replaceAll('{name}', characterName) : `*I turn to ${characterName}.*`} "${question}" `,
       source_state: sourceState,
     })
     if (hints.length >= 3) break
@@ -477,7 +479,7 @@ export function foldDelta(
   state: FoldState,
   delta: CharacterCodexDelta,
   sequence: number,
-  ctx: { iid: ObjectId; pid: ObjectId; now: Date; prose?: string },
+  ctx: { iid: ObjectId; pid: ObjectId; now: Date; prose?: string; hintFrame?: string },
 ): void {
   if (!shouldSetText(delta.name)) return
   // Replay/rewind rebuilds must enforce the same identity boundary as live
@@ -558,6 +560,7 @@ export function foldDelta(
         delta.interaction_hints,
         name,
         delta.mutable_state || [],
+        ctx.hintFrame,
       ),
       disposition_to_player: shouldSetText(delta.disposition_to_player) ? delta.disposition_to_player.trim() : '',
       hidden_thought: shouldSetText(delta.hidden_thought) ? delta.hidden_thought.trim() : '',
@@ -694,6 +697,7 @@ export function foldDelta(
     delta.interaction_hints,
     target.canonical_name,
     target.mutable_state,
+    ctx.hintFrame,
   )
   if (nextHints != null) {
     target.interaction_hints = nextHints
@@ -736,9 +740,17 @@ async function foldAndPersist(
   batches: Array<{ sequence: number; deltas: CharacterCodexDelta[]; prose?: string }>,
 ): Promise<void> {
   const now = new Date()
+  // One read decides the hint frame for every card in this fold. A group save
+  // has no solo language, and English has no entry, so both fall back to the
+  // authored English opening in `materializeInteractionHints`. The read is
+  // chained so its `.catch` covers the lookup itself: a failed read is English.
+  const lang = await Promise.resolve()
+    .then(() => mongoColl.worldInstances().findOne({ _id: iid }, { projection: { reply_language: 1, group_state: 1 } }))
+    .catch(() => null)
+  const hintFrame = lang && lang.group_state == null ? effectiveReplyLanguage(lang.reply_language)?.hintFrame : undefined
   const state = newFoldState(existing)
   for (const batch of batches) {
-    for (const delta of batch.deltas) foldDelta(state, delta, batch.sequence, { iid, pid, now, ...(batch.prose !== undefined ? { prose: batch.prose } : {}) })
+    for (const delta of batch.deltas) foldDelta(state, delta, batch.sequence, { iid, pid, now, ...(batch.prose !== undefined ? { prose: batch.prose } : {}), ...(hintFrame ? { hintFrame } : {}) })
   }
   if (state.created.size > 0) {
     try {

@@ -21,6 +21,9 @@ export interface ReplyLanguageEntry {
   variety?: string
   /** Authored form every native choice label uses, e.g. the "tú" imperative. */
   choiceLabelForm?: string
+  /** Authored opening of a bond hint's draft, with the exact `{name}`
+   *  placeholder, in this language; the model never writes it. */
+  hintFrame?: string
 }
 
 /** English is offered to the player but never stored on a save. */
@@ -33,6 +36,7 @@ const REGISTRY: readonly ReplyLanguageEntry[] = [
     label: 'Português',
     variety: 'Brazilian Portuguese: address the player as "você", never "tu" or its verb forms',
     choiceLabelForm: 'the "você" imperative, e.g. "Pegue a mão dela"',
+    hintFrame: '*Eu me viro para {name}.*',
   },
   {
     code: 'es',
@@ -40,6 +44,7 @@ const REGISTRY: readonly ReplyLanguageEntry[] = [
     label: 'Español',
     variety: 'Latin American Spanish: "ustedes" for the plural, never "vosotros" or its verb forms',
     choiceLabelForm: 'the informal "tú" imperative, e.g. "Toma su mano", "Pregúntale por el bento"',
+    hintFrame: '*Me vuelvo hacia {name}.*',
   },
 ]
 

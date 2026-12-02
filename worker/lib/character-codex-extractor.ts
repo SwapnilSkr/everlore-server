@@ -13,6 +13,18 @@ import {
   relationshipInitializationFromEvidence,
   relationshipStateFromEvidence,
 } from '../../src/utils/relationship-baseline'
+import { replyLanguageWriteStyle } from '../../src/utils/reply-language'
+
+/**
+ * The one line the non-English codex prompt gains at its very end. Only the two
+ * fields the player reads are native; `source_state` must stay the English
+ * current-status item the check matches, so it is named explicitly here.
+ */
+export function hintLanguageInstruction(name: string): string {
+  const { variety } = replyLanguageWriteStyle(name)
+  const varietyLine = variety ? ` Use ${variety}.` : ''
+  return `\nHINT LANGUAGE: the player reads this story in ${name}.${varietyLine} Write every interaction_hints label_template and question in natural ${name}, keeping the exact {name} placeholder; source_state stays exactly the English current-status item it names. Every other field is in English.`
+}
 
 export type ExistingCharacter = {
   canonical_name: string
@@ -1014,6 +1026,8 @@ export type CharacterCodexExtractionParams = {
   promotableRecurringPeople?: string[]
   /** This turn's sequence — the clock identity scoping is judged against. */
   sequence?: number
+  /** The save's language name (pt/es); absent for English. */
+  replyLanguageName?: string
   /** Test-only raw-response observer; never changes production extraction. */
   onRaw?: (raw: string) => void
   /** Fired once when a single-turn extraction is unusable even after its retry.
@@ -1170,7 +1184,7 @@ Respond ONLY JSON:
 }`
 
   const messages = [
-    { role: 'system', content: system + (turns ? '\nBATCH: The roster is BEFORE the first turn. Process each TURN separately in ascending sequence, reconciling earlier changes before later ones. Preserve each turn’s cast, player input and narration. Return {"turns":[{"sequence":integer,"characters":[...same character shape...],"relation_assertions":[]}]} with exactly one entry for EVERY supplied sequence, including empty turns. Every character proposal ALSO needs sequence equal to its enclosing turn. Use only that turn’s source as evidence for its meters. Never combine changes from different turns. A later turn may retire a state added by an earlier turn.' : '') },
+    { role: 'system', content: system + (turns ? '\nBATCH: The roster is BEFORE the first turn. Process each TURN separately in ascending sequence, reconciling earlier changes before later ones. Preserve each turn’s cast, player input and narration. Return {"turns":[{"sequence":integer,"characters":[...same character shape...],"relation_assertions":[]}]} with exactly one entry for EVERY supplied sequence, including empty turns. Every character proposal ALSO needs sequence equal to its enclosing turn. Use only that turn’s source as evidence for its meters. Never combine changes from different turns. A later turn may retire a state added by an earlier turn.' : '') + (params.replyLanguageName ? hintLanguageInstruction(params.replyLanguageName) : '') },
     {
       role: 'user',
       content: turns ? JSON.stringify({ turns }) : `Player input:\n${playerInput || '(none)'}\n\nNarration:\n${aiResponse}`,

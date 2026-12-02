@@ -25,6 +25,7 @@ import { getRedisClient } from '../../src/config/redis'
 import { CharacterProjectionTiming, withCharacterProjection } from '../lib/character-projection-lease'
 import { recordAnomaly } from '../../src/utils/record-anomaly'
 import { witnessOf } from '../../src/utils/witness'
+import { effectiveReplyLanguage } from '../../src/utils/reply-language'
 import { log } from '../../src/utils/logger'
 import type { WorldEventDoc } from '../../src/models/world-event.model'
 import type { CharacterProfileDoc } from '../../src/models/character-profile.model'
@@ -182,6 +183,12 @@ async function projectCharacterWork(params: { instanceId: string; playerId: stri
   const loadSession = () => timing.step('session_read', () => instanceService.loadSession(instanceId, playerId))
   const readCards = () => timing.step('cards_read', () => mongoColl.characters().find({ instance_id: instanceOid }).toArray())
   const turnInputs = characterProjectionTurnInputs
+  // A group follows its chat's language, never a solo save's; the loaded session
+  // carries `kind`, not `group_state`, so both are checked.
+  const hintLanguage = (session: { reply_language?: string | null; group_state?: unknown; kind?: string }) => {
+    const entry = session.group_state == null && session.kind !== 'group' ? effectiveReplyLanguage(session.reply_language) : undefined
+    return entry ? { replyLanguageName: entry.name } : {}
+  }
   return withCharacterProjection(params, projectCharacterEvent, async (projectionEvent, assertOwned, timing, prepared) => {
     const event = projectionEvent
     const nextSequence = event.sequence
@@ -203,7 +210,7 @@ async function projectCharacterWork(params: { instanceId: string; playerId: stri
     }
     const inputs = event.data.codex_deltas || prepared ? undefined : await extractionInputs(instanceId, characterCodex, timing)
     const deltas = event.data.codex_deltas ?? prepared ?? await timing.extract((onRaw) => extractCharacterCodexDeltas({
-      onRaw, ...inputs!, ...turnInputs(event),
+      onRaw, ...inputs!, ...turnInputs(event), ...hintLanguage(session),
       seedPrompt: session.seed_prompt, isSentient: session.is_sentient,
       protagonistName: characterCodex.find((c) => c.is_protagonist)?.canonical_name || session.protagonist?.name,
       playerPersonaName: session.persona_snapshot?.name,
@@ -707,7 +714,7 @@ async function projectCharacterWork(params: { instanceId: string; playerId: stri
     const inputs = await extractionInputs(instanceId, cards, timing)
     try {
       const batch = await timing.extract((onRaw) => extractCharacterCodexBatch({
-        onRaw, ...inputs, turns: events.map(turnInputs),
+        onRaw, ...inputs, turns: events.map(turnInputs), ...hintLanguage(session),
         seedPrompt: session.seed_prompt, isSentient: session.is_sentient,
         protagonistName: cards.find((c) => c.is_protagonist)?.canonical_name || session.protagonist?.name,
         playerPersonaName: session.persona_snapshot?.name,
