@@ -9,6 +9,7 @@ import { log } from '../utils/logger'
 import { parseObjectId } from '../utils/mongo-id'
 import { reviewerAccounts } from './reviewer-accounts'
 import { appUpdateNotification, fcmSender } from './push/fcm'
+import { payloadsByLanguage } from './push/devices'
 
 /**
  * The Android release singleton, its announce push and the automatic reminder
@@ -605,8 +606,11 @@ async function deliverRound(
   const immediate = targets.devices.filter((device) => !isNight(device.tz_offset_minutes, now))
   const night = targets.devices.filter((device) => isNight(device.tz_offset_minutes, now))
 
-  const payload = appUpdateNotification(release.notes[0], build)
-  const results = await Promise.allSettled(immediate.map((device) => fcmSender.send(device, payload)))
+  const payloads = await payloadsByLanguage(immediate, (code) => appUpdateNotification(release.notes[0], build, code))
+  const results = await Promise.allSettled(immediate.flatMap((device) => {
+    const payload = payloads.get(device.app_language ?? 'en')
+    return payload ? [fcmSender.send(device, payload)] : []
+  }))
   const devices = results.filter((result) => result.status === 'fulfilled' && result.value).length
   const held = await queueHeld(build, round, night, now)
   await recordRoundDevices(build, round, devices + held)
@@ -710,7 +714,10 @@ export async function sendHeldAppUpdate(
   if (devices.length === 0) return { sent: 0 }
 
   const release = effective(await storedRelease())
-  const payload = appUpdateNotification(release.notes[0], data.build)
-  const results = await Promise.allSettled(devices.map((device) => fcmSender.send(device, payload)))
+  const payloads = await payloadsByLanguage(devices, (code) => appUpdateNotification(release.notes[0], data.build, code))
+  const results = await Promise.allSettled(devices.flatMap((device) => {
+    const payload = payloads.get(device.app_language ?? 'en')
+    return payload ? [fcmSender.send(device, payload)] : []
+  }))
   return { sent: results.filter((result) => result.status === 'fulfilled' && result.value).length }
 }

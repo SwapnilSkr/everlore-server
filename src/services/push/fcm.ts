@@ -2,6 +2,7 @@ import { sign } from 'node:crypto'
 import { env } from '../../config/env'
 import { mongoColl } from '../../config/mongo'
 import { log } from '../../utils/logger'
+import { pushWords } from './push-words'
 import type { PushDeviceDoc } from '../../models/push-device.model'
 
 export interface DirectNotification {
@@ -24,8 +25,8 @@ export interface PushPayload {
     | { type: 'whats_new'; build: string }
 }
 
-export function directNotification(title: string, name: string, instanceId: string, characterId: string): DirectNotification {
-  return { notification: { title, body: `${name} sent you a message` }, data: { type: 'group_direct', instanceId, characterId } }
+export function directNotification(title: string, name: string, instanceId: string, characterId: string, code?: string): DirectNotification {
+  return { notification: { title, body: pushWords(code, 'group_direct', name) }, data: { type: 'group_direct', instanceId, characterId } }
 }
 
 export function storyReplyNotification(title: string, body: string, instanceId: string, thread?: 'room' | 'direct'): PushPayload {
@@ -44,12 +45,17 @@ export function filmReadyNotification(title: string, body: string, instanceId: s
  * or vendor can ever reach the phone: a tap only opens the app, where Play's
  * own update check decides what to show. `build` is a string because FCM's
  * `data` values must be.
+ *
+ * A pt/es phone reads the fixed pair in its own language; the owner's note is
+ * English until it has a translated field of its own (#24), so it is not used
+ * for those two.
  */
-export function appUpdateNotification(firstNote: string | undefined, build: number): PushPayload {
+export function appUpdateNotification(firstNote: string | undefined, build: number, code?: string): PushPayload {
+  const localized = code === 'pt' || code === 'es'
   return {
     notification: {
-      title: 'A new Everlore is here',
-      body: firstNote?.trim() || 'New stories and fixes are waiting',
+      title: localized ? pushWords(code, 'app_update_title') : 'A new Everlore is here',
+      body: localized ? pushWords(code, 'app_update_body') : firstNote?.trim() || 'New stories and fixes are waiting',
     },
     data: { type: 'app_update', build: String(build) },
   }

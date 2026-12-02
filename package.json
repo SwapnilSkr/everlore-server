@@ -44,6 +44,7 @@
     "audit:world-language": "bun --no-env-file run scripts/world-language-audit.ts",
     "audit:archive-language": "bun --no-env-file run scripts/archive-language-audit.ts",
     "audit:hint-language": "bun --no-env-file run scripts/hint-language-audit.ts",
+    "audit:push-language": "bun --no-env-file run scripts/push-language-audit.ts",
     "audit:reply-language": "bun --no-env-file run scripts/reply-language-audit.ts",
     "audit:reply-language-detect": "bun --no-env-file run scripts/reply-language-detect-audit.ts",
     "audit:memory-archive-null": "bun --no-env-file run scripts/memory-archive-null-audit.ts",

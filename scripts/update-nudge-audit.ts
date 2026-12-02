@@ -855,7 +855,8 @@ const MUTATIONS: ReadonlyArray<readonly [string, string, string, string]> = [
     'return local >= NIGHT_FROM_HOUR * 60 || local < NIGHT_UNTIL_HOUR * 60',
     'return local >= NIGHT_FROM_HOUR * 60 && local < NIGHT_UNTIL_HOUR * 60'],
   ['the push words are fixed and carry no technical copy', FCM,
-    "      title: 'A new Everlore is here',", "      title: 'A new Everlore build is here',"],
+    // Re-anchored 2026-12-02 (al-5a): the English title now sits behind the pt/es branch.
+    "title: localized ? pushWords(code, 'app_update_title') : 'A new Everlore is here',", "title: localized ? pushWords(code, 'app_update_title') : 'A new Everlore build is here',"],
   ['rounds fall due at +1h, +3d and +7d, and each is sent once', SERVICE,
     '  2: 3 * DAY_MS,', '  2: 2 * DAY_MS,'],
   ['an hourly catch-up after downtime sends every missed round once', SERVICE,

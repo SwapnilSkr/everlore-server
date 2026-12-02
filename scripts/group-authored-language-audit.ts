@@ -475,6 +475,7 @@ mock.module('../src/services/generation.service', () => ({
 mock.module('../src/services/billing.service', () => ({ billingService: {} }))
 mock.module('../src/services/auth.service', () => ({ authService: { getLiveAccess: async () => ({ tier: 'free', account_status: 'active' }) } }))
 mock.module('../src/services/notifications.service', () => ({
+  shownTitle: async (_code: unknown, title: string) => title,
   markWatching: async () => undefined,
   clearWatching: async () => undefined,
   markPlayerOnline: async () => undefined,

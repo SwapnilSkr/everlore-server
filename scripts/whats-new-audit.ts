@@ -595,7 +595,8 @@ async function runAudit(): Promise<void> {
       assert.equal(row.release_build, undefined, 'and names no build')
 
       const item = publicNotification(row as never)
-      keys(item, ['id', 'type', 'instance_id', 'title', 'body', 'created_at'], 'a story item')
+      // `speaker` (2026-12-02, al-5a): a named row carries the person it names.
+      keys(item, ['id', 'type', 'instance_id', 'speaker', 'title', 'body', 'created_at'], 'a story item')
 
       // Every kind but `whats_new` is refused without a save, rather than
       // written as a row a tap could not open.

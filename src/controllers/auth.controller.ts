@@ -97,9 +97,9 @@ export const authController = {
     return authService.serializeUser(dbUser)
   },
 
-  registerPushToken: async ({ user, body }: { user: AuthUser | null; body: unknown }) => {
+  registerPushToken: async ({ user, body, headers }: { user: AuthUser | null; body: unknown; headers?: Record<string, string | undefined> }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
-    return registerPushDevice(user.id, body)
+    return registerPushDevice(user.id, body, undefined, headers?.['x-app-language'])
   },
 
   deletePushToken: async ({ user, body }: { user: AuthUser | null; body: unknown }) => {

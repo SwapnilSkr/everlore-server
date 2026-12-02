@@ -35,6 +35,8 @@ export interface PlayerNotificationDoc {
   thread?: NotificationThread
   /** The build whose note a `whats_new` row shows. Omitted on everything else. */
   release_build?: number
+  /** The person the row is about, for the app to build its own sentence; omitted when none. */
+  speaker?: string
   title: string
   body: string
   image_url?: string

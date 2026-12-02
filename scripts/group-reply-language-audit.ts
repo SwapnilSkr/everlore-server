@@ -468,6 +468,7 @@ await check('routing: an on-time router answer counts, a late one falls back to 
       markSaveStoryRepliesRead: noop, listNotifications: async () => ({ items: [], unread: 0 }),
       markNotificationsRead: async () => ({ unread: 0 }), isWatching: async () => false, isPlayerOnline: async () => false,
       isStoryTurn: () => false, notificationWords: () => [], publicNotification: (row: unknown) => row,
+      shownTitle: async (_code: unknown, title: string) => title,
     }
   })
   mock.module('../src/services/last-active.service', () => ({ recordLastActive: () => {} }))

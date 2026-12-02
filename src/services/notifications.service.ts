@@ -6,6 +6,9 @@ import { HttpError } from '../utils/http-error'
 import { parseObjectId } from '../utils/mongo-id'
 import { filmReadyNotification, storyReplyNotification } from './push/fcm'
 import { pushToPlayerDevices } from './push/devices'
+import { pushWords } from './push/push-words'
+import { localizeWorldTemplates, type WorldLanguageDeps } from './world-language.service'
+import { effectiveReplyLanguage } from '../utils/reply-language'
 import type { NotificationThread, NotificationType, PlayerNotificationDoc } from '../models/notification.model'
 
 /**
@@ -44,6 +47,8 @@ export interface NotificationItem {
   media_id?: string
   /** The build whose note a `whats_new` row shows. */
   release_build?: number
+  /** The person the row is about, for the app to build its own sentence; omitted when none. */
+  speaker?: string
   title: string
   body: string
   image_url?: string
@@ -58,19 +63,23 @@ export interface NotificationItem {
  *
  * A "what's new" row is not built here: its words are the owner's own, and they
  * arrive with the note rather than being minted from a name.
+ *
+ * With no `code` every word is exactly the English it has always been.
  */
 export function notificationWords(
   type: NotificationType,
   options: { name?: string; title?: string } = {},
+  code?: string,
 ): { title: string; body: string } | undefined {
   if (type === 'whats_new') return undefined
-  if (type === 'film_ready') return options.title ? { title: options.title, body: 'Your film is ready' } : undefined
+  if (type === 'film_ready') return options.title ? { title: options.title, body: pushWords(code, 'film_ready') } : undefined
   if (type === 'story_reply') {
     if (!options.title) return undefined
-    return { title: options.title, body: options.name ? `${options.name} replied` : 'Your story has moved on' }
+    return { title: options.title,
+      body: options.name ? pushWords(code, 'story_reply_named', options.name) : pushWords(code, 'story_reply') }
   }
   if (!options.name) return undefined
-  return { title: options.name, body: `${options.name} sent you ${type === 'group_direct' ? 'a message' : 'a picture'}` }
+  return { title: options.name, body: pushWords(code, type === 'group_direct' ? 'group_direct' : 'group_selfie', options.name) }
 }
 
 export function publicNotification(row: PlayerNotificationDoc): NotificationItem {
@@ -81,6 +90,7 @@ export function publicNotification(row: PlayerNotificationDoc): NotificationItem
     ...(row.character_id ? { character_id: row.character_id } : {}),
     ...(row.thread ? { thread: row.thread } : {}),
     ...(row.media_id ? { media_id: row.media_id } : {}),
+    ...(row.speaker ? { speaker: row.speaker } : {}),
     ...(row.release_build !== undefined ? { release_build: row.release_build } : {}),
     title: row.title,
     body: row.body,
@@ -88,6 +98,18 @@ export function publicNotification(row: PlayerNotificationDoc): NotificationItem
     created_at: row.created_at.toISOString(),
     ...(row.read_at ? { read_at: row.read_at.toISOString() } : {}),
   }
+}
+
+/**
+ * A save's title as the bell shows it in a phone's language: the world's title
+ * from the shared translation cache, else exactly the title given. Only a code
+ * that is enabled asks the cache; every other case is a no-read English answer.
+ */
+export async function shownTitle(code: string | undefined, title: string, deps: WorldLanguageDeps = {}): Promise<string> {
+  const entry = effectiveReplyLanguage(code)
+  if (!entry) return title
+  const [t] = await localizeWorldTemplates([{ title }], { entry }, deps)
+  return typeof t?.title === 'string' && t.title.trim() ? t.title : title
 }
 
 async function unreadCount(playerId: ObjectId): Promise<number> {
@@ -183,6 +205,7 @@ export async function recordNotification(input: {
       ...(input.eventId ? { event_id: parseObjectId(input.eventId) } : {}),
       ...(input.mediaId ? { media_id: input.mediaId } : {}),
       ...(input.thread ? { thread: input.thread } : {}),
+      ...(input.name ? { speaker: input.name } : {}),
       title: words.title,
       body: words.body,
       ...(input.imageUrl ? { image_url: input.imageUrl } : {}),
@@ -300,7 +323,7 @@ export async function recordFilmReady(mediaId: string): Promise<void> {
     // Sent after the row, and never awaited: a slow provider must not hold the
     // media pipeline open.
     if (row) void pushToPlayerDevices(playerId,
-      filmReadyNotification(row.title, row.body, instanceId, asset._id.toHexString()))
+      async (code) => filmReadyNotification(await shownTitle(code, row.title), pushWords(code, 'film_ready'), instanceId, asset._id.toHexString()))
   } catch (error) {
     log.warn('notification.record_failed', { type: 'film_ready', error: error instanceof Error ? error.message : String(error) })
   }
@@ -363,6 +386,7 @@ export async function recordStoryReply(input: {
       ...(input.eventId ? { event_id: parseObjectId(input.eventId) } : {}),
       ...(input.characterId ? { character_id: input.characterId } : {}),
       ...(input.thread ? { thread: input.thread } : {}),
+      ...(input.thread && input.name ? { speaker: input.name } : {}),
       ...(imageUrl ? { image_url: imageUrl } : {}),
       title: words.title,
       body: words.body,
@@ -380,7 +404,9 @@ export async function recordStoryReply(input: {
     // Sent after the row and the frame, and never awaited: a slow provider must
     // not hold a finished turn (or its lock) open.
     void pushToPlayerDevices(input.playerId,
-      storyReplyNotification(words.title, words.body, input.instanceId, input.thread))
+      async (code) => storyReplyNotification(await shownTitle(code, words.title),
+        notificationWords('story_reply', { title: header.title, name: input.thread ? input.name : undefined }, code)!.body,
+        input.instanceId, input.thread))
   } catch (error) {
     log.warn('notification.record_failed', { type: 'story_reply', error: error instanceof Error ? error.message : String(error) })
   }

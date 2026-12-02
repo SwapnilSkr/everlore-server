@@ -4,8 +4,9 @@ import { getRedisClient } from '../../config/redis'
 import { acquireGenerationTurn, generationLockKey, releaseGenerationLock } from '../../utils/generation-lock'
 import { parseObjectId } from '../../utils/mongo-id'
 import { HttpError } from '../../utils/http-error'
-import { fcmSender, directNotification } from '../push/fcm'
-import { markThreadRead, recordDirectMessage } from '../notifications.service'
+import { fcmSender, directNotification, type PushPayload } from '../push/fcm'
+import { payloadsByLanguage } from '../push/devices'
+import { markThreadRead, recordDirectMessage, shownTitle } from '../notifications.service'
 import { loadGroupMembers } from './instance'
 import { resolveGroupThread } from './threads'
 import { eligibleDirectNotification, pickDirectSender, DIRECT_PENDING_MS } from './notification-policy'
@@ -77,9 +78,15 @@ export async function scheduleDirectNotifications(deps: {
       const allowance = await mongoColl.users().updateOne({ _id: instance.player_id, 'group_notification_usage.day': utcDay(now),
         'group_notification_usage.sent': { $lt: 3 },
       }, { $inc: { 'group_notification_usage.sent': 1 } })
-      const payload = directNotification(template.title, member.name, String(instance._id), member.id)
-      const results = allowance.modifiedCount ? await Promise.allSettled(devices.map(device => sender.send(device, payload))) : []
-      if (!results.some(result => result.status === 'fulfilled' && result.value)) {
+      const payloads = allowance.modifiedCount
+        ? await payloadsByLanguage(devices, async (code) => directNotification(await shownTitle(code, template.title), member.name, String(instance._id), member.id, code))
+        : new Map<string, PushPayload>()
+      const results = devices.flatMap(device => {
+        const built = payloads.get(device.app_language ?? 'en')
+        return built ? [sender.send(device, built)] : []
+      })
+      const settled = await Promise.allSettled(results)
+      if (!settled.some(result => result.status === 'fulfilled' && result.value)) {
         await mongoColl.worldInstances().updateOne({ _id: instance._id, player_id: instance.player_id,
           'group_state.pending_direct.member_id': pending.member_id, 'group_state.pending_direct.scheduled_at': now,
         }, { $unset: { 'group_state.pending_direct': '', ...(instance.group_state.last_direct_notified_at ? {} : { 'group_state.last_direct_notified_at': '' }) },

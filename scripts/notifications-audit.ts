@@ -293,9 +293,11 @@ const http = async (path: string, body?: unknown) => {
 }
 const asPlayer = (playerId: string | null) => { routeUser = playerId ? { id: playerId, tier: 'creator' } : null }
 
+// `speaker` (2026-12-02, al-5a): the person a row names, so the app words the
+// row in its own language; omitted when the row names no one.
 const STORED_KEYS = ['_id', 'player_id', 'type', 'instance_id', 'character_id', 'event_id', 'media_id', 'thread',
-  'title', 'body', 'image_url', 'created_at', 'read_at']
-const ITEM_KEYS = ['id', 'type', 'instance_id', 'character_id', 'thread', 'media_id', 'title', 'body', 'image_url',
+  'speaker', 'title', 'body', 'image_url', 'created_at', 'read_at']
+const ITEM_KEYS = ['id', 'type', 'instance_id', 'character_id', 'thread', 'media_id', 'speaker', 'title', 'body', 'image_url',
   'created_at', 'read_at']
 const REQUIRED_ITEM_KEYS = ['id', 'type', 'instance_id', 'title', 'body', 'created_at']
 
