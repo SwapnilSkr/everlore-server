@@ -81,7 +81,9 @@ export interface AuthoredMember {
  * Latin American Spanish are asked for, not just the language name). From
  * version 4 on, a card or opening rendering made without the variety is never
  * served: the key includes the version. Version 5 adds the rule that a job is
- * an ordinary word ("Porter, two years on nights"), not a surname. Kept honest by the paired entry in
+ * an ordinary word ("Porter, two years on nights"), not a surname. (2026-12-03: the
+ * rule that "you" is one player joined version 5 without a bump; the Spanish
+ * world texts it changes were re-rendered in place, the rest stays valid.) Kept honest by the paired entry in
  * `world-derivations.service.ts`, exactly as the opening's own version is.
  */
 export const GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION = 5
@@ -128,6 +130,7 @@ const AUTHORED_LANGUAGE_RULES = [
   '- Render faithfully, sentence by sentence, into the requested language. Add nothing, drop nothing, soften nothing and explain nothing.',
   '- Each item is one short message, one status line or one role; keep it as short as the original.',
   '- Render every ordinary word, also in an item of one word or one written like_this. A job, office or trade is an ordinary word even where it could be read as a surname: in "Porter, two years on nights", the person works as a porter. Only real names stay as they are.',
+  '- "you" is ONE person, the player reading the item: address them in the everyday familiar singular of the requested variety, never in a plural or a formal form. Use a plural only where the original plainly speaks to several people ("both of you", "six of you").',
   '- Keep every *...* segment as a *...* segment and every double quote as a double quote.',
   '- Spell every name of a person or place exactly as the GLOSSARY gives it.',
   '- "written_in" is the language the ORIGINAL item is written in: "en" for English, "target" for the requested language itself, "other" for any third language.',
