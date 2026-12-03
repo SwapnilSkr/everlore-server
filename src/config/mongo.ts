@@ -123,10 +123,12 @@ export const mongoColl = {
   contentReports: () => coll<WithoutId<ContentReportDoc>>(COLLECTIONS.content_reports),
 } as const
 
-export async function connectMongo(): Promise<Db> {
+/** `readOnly` connects without creating any index, so a script's dry run writes nothing. */
+export async function connectMongo(options: { readOnly?: boolean } = {}): Promise<Db> {
   client = new MongoClient(env.MONGODB_URI)
   await client.connect()
   database = client.db()
+  if (options.readOnly) return database
 
   await ensureEverloreIndexes(database)
   await database.collection(COLLECTIONS.push_devices).createIndex({ token: 1 }, { unique: true, name: 'push_token_unique' })

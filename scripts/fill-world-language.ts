@@ -8,7 +8,9 @@
  *
  * Dry run by default: prints how many worlds, how many distinct texts and how
  * many lore texts per language, their characters and an estimated cost. It
- * never calls a model and never writes. `--write` translates one world at a
+ * never calls a model and never writes (not even an index). It also counts the
+ * group members with no stored gender: their roles would be rendered in the
+ * default form, so give them one before a `--write`. `--write` translates one world at a
  * time (page texts, then lore, then the Explore search row), and refuses
  * (exit 2) when a run would exceed `--max-texts N` (default 4000) distinct
  * texts × languages, lore included. Cached texts cost nothing, so a re-run
@@ -131,7 +133,8 @@ async function main() {
     return
   }
 
-  await connectMongo()
+  // Connecting creates indexes, which is a write: a dry run must not.
+  await connectMongo({ readOnly: !options.write })
   const cursor = mongoColl.worldTemplates().find(
     { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' } },
     { projection: { title: 1, description: 1, global_lore: 1, scene_tags: 1, opening_line: 1, base_stats_template: 1, kind: 1, seed_cast: 1 } },
@@ -152,6 +155,8 @@ async function main() {
   console.log(`Distinct texts: ${texts.length} (${chars} characters)`)
   console.log(`Long texts (lore, openings): ${loreTexts.length} (${loreChars} characters)`)
   console.log(`Roles: ${roleTexts.length} (${roleChars} characters)`)
+  const roleItems = templates.flatMap((template) => worldRoleItems(template))
+  console.log(`Group members' roles with a known gender: ${roleItems.filter((item) => item.gender).length} of ${roleItems.length}`)
   for (const entry of languages) {
     console.log(`  ${entry.code}: ${allTexts} texts, ${allChars} characters, ~$${perLanguageUsd.toFixed(4)}`)
   }

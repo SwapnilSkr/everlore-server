@@ -1377,8 +1377,8 @@ await check('G the prompt version is 4 and the cache key changes with it', async
   const row = coll('world_derivations').rows[0]
   const digest = createHash('sha256').update(`${pt.code}\n${EN_DESCRIPTION}`, 'utf8').digest('hex')
   // (e) stored card and opening renderings made without the variety are remade.
-  assert.equal(svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION, 4, 'the prompt version is 4')
-  assert.equal(row._id, `group_authored_language:4:${digest}`, 'the stored key carries version 4')
+  assert.equal(svc.GROUP_AUTHORED_LANGUAGE_PROMPT_VERSION, 5, 'the prompt version is 5')
+  assert.equal(row._id, `group_authored_language:5:${digest}`, 'the stored key carries version 5')
   assert.notEqual(row._id, `group_authored_language:3:${digest}`, 'a version-3 key is never served for the new prompt')
 })
 
