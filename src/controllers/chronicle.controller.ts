@@ -68,13 +68,13 @@ export const chronicleController = {
     user: AuthUser | null
   }) => {
     if (!user) throw new HttpError(401, 'Unauthorized')
-    return memoryService.getEvents(params.instanceId, user.id, {
+    return localizeArchive(params.instanceId, await memoryService.getEvents(params.instanceId, user.id, {
       page: Number(query.page) || 1,
       limit: Number(query.limit) || EVENT_WINDOWS.chroniclePageSize,
       beforeSequence: query.before_sequence != null ? Number(query.before_sequence) : undefined,
       type: query.type,
       directWith: query.direct_with,
-    })
+    }), ARCHIVE_PATHS.events)
   },
 
   getMemories: async ({
@@ -127,7 +127,7 @@ export const chronicleController = {
     user: AuthUser | null
   }) => {
     if (!user) throw new HttpError(401, 'Unauthorized')
-    return timeService.listCalendar(params.instanceId, user.id)
+    return localizeArchive(params.instanceId, await timeService.listCalendar(params.instanceId, user.id), ARCHIVE_PATHS.calendar)
   },
 
   getRecap: async ({
@@ -140,7 +140,7 @@ export const chronicleController = {
     user: AuthUser | null
   }) => {
     if (!user) throw new HttpError(401, 'Unauthorized')
-    return localizeArchive(params.instanceId, await memoryService.buildRecap(params.instanceId, user.id, query.direct_with), ARCHIVE_PATHS.recap)
+    return localizeArchive(params.instanceId, await memoryService.buildRecap(params.instanceId, user.id, query.direct_with), ARCHIVE_PATHS.recap, {}, ARCHIVE_PERSON_FIELDS.recap)
   },
 
   getThreads: async ({

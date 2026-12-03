@@ -54,6 +54,7 @@ import {
   ARCHIVE_MISS_CAP,
   ARCHIVE_PATHS,
   ARCHIVE_PERSON_FIELDS,
+  warmArchiveViews,
   archiveGenders,
   archiveLanguageFor,
   classifyArchiveGenders,
@@ -170,7 +171,7 @@ const FIXTURES = {
     recap_text: 'PROSE SPINE',
     where: 'The Lantern Room',
     current_place: 'The Lantern Room',
-    when: 'DUSK LABEL',
+    when: 'Opening scene',
     open_threads: [{ id: 't1', text: 'Who took the lamp?', importance: 3 }],
     bonds: [{ id: 'c1', name: 'Mara Vell', disposition: 'Wary', meters: null }],
   },
@@ -212,25 +213,41 @@ const FIXTURES = {
     events: [{ id: 'ev1', preview: 'PROSE PREVIEW' }],
     memories: [{ id: 'm3', text: 'The dark room smelled of oil.' }],
   },
+  calendar: {
+    calendars: [{ id: 'k1', name: 'Harrow Calendar', eras: ['First Age'], months: [{ name: 'Frost', days: 30 }], month_names: ['Frost'], weekdays: ['Lampday'], is_default: true }],
+    month_names: ['Frost'],
+    timelines: [{ id: 'l1', timeline_id: 'main', name: 'Main story' }],
+    current_time_anchor: { sequence: 2, event_time_label: 'Next morning', timeline_id: 'main', story_calendar: { year: 1, era: 'First Age', label: 'Next morning' } },
+    events: [{ id: 'ev2', type: 'travel', scene_tag: 'dialogue', milestone: 'The lamp is lit', time_advanced: 'Next morning', travel: { from: 'The Harbor', to: 'The Lantern Room' },
+      time_anchor: { timeline_id: 'main', event_time_label: 'Next morning', story_calendar: { era: 'First Age', label: 'Next morning' } } }],
+  },
+  events: {
+    events: [{ id: 'ev3', data: { ai_response: 'PROSE SPINE', player_input: 'QUOTED EVIDENCE', time_advanced: 'Next morning', travel: { from: 'The Harbor', to: 'The Lantern Room' } } }],
+    total: 1,
+  },
 } as const
 
 const EXPECTED_TEXTS: Record<keyof typeof ARCHIVE_PATHS, string[]> = {
   memories: ['The lamp goes out.', 'The Lantern Room'],
-  recap: ['Who took the lamp?', 'Wary', 'The Lantern Room', 'The Lantern Room'],
+  recap: ['Who took the lamp?', 'The Lantern Room', 'The Lantern Room', 'Opening scene'],
   threads: ['The door is locked.', 'The bell was found.'],
   relationships: ['The inn door'],
   characterMemories: ['She remembered the lamp.'],
   locations: ['The Lantern Room', 'The Lantern Room', 'The Harbor'],
   locationJournal: ['The Lantern Room', 'A brass lamp hangs here.', 'The lamp is out.', 'The dark room smelled of oil.'],
+  calendar: ['Harrow Calendar', 'First Age', 'Frost', 'Frost', 'Lampday', 'Frost', 'Main story', 'Next morning', 'First Age', 'Next morning',
+    'Next morning', 'First Age', 'Next morning', 'The lamp is lit', 'Next morning', 'The Harbor', 'The Lantern Room'],
+  events: ['The Harbor', 'The Lantern Room', 'Next morning'],
 }
 
 /** Prose, quotes, the recap spine and previews must never reach the translator. */
-const FORBIDDEN = ['Mara Vell', 'PROSE SPINE', 'DUSK LABEL', 'QUOTED EVIDENCE', 'PROSE PREVIEW']
+const FORBIDDEN = ['Mara Vell', 'PROSE SPINE', 'QUOTED EVIDENCE', 'PROSE PREVIEW']
 
 /** A person's own fields, which travel with the person's gender rather than a path. */
 const PERSON_TEXTS: Partial<Record<keyof typeof ARCHIVE_PATHS, string[]>> = {
   relationships: ['Innkeeper', 'Wary'],
   characterMemories: ['Innkeeper'],
+  recap: ['Wary'],
 }
 
 /** The person descriptor a handler passes, or none for a response with no person. */
@@ -239,7 +256,7 @@ function personOf(key: keyof typeof ARCHIVE_PATHS): { list: string; fields: read
     ? ARCHIVE_PERSON_FIELDS.relationships
     : key === 'characterMemories'
       ? ARCHIVE_PERSON_FIELDS.characterMemories
-      : undefined
+      : key === 'recap' ? ARCHIVE_PERSON_FIELDS.recap : undefined
 }
 
 /** What each response looks like once every listed field is translated, by hand. */
@@ -250,7 +267,7 @@ const EXPECTED: Record<keyof typeof ARCHIVE_PATHS, unknown> = {
     recap_text: 'PROSE SPINE',
     where: 'ES The Lantern Room',
     current_place: 'ES The Lantern Room',
-    when: 'DUSK LABEL',
+    when: 'ES Opening scene',
     open_threads: [{ id: 't1', text: 'ES Who took the lamp?', importance: 3 }],
     bonds: [{ id: 'c1', name: 'Mara Vell', disposition: 'ES Wary', meters: null }],
   },
@@ -291,6 +308,18 @@ const EXPECTED: Record<keyof typeof ARCHIVE_PATHS, unknown> = {
     },
     events: [{ id: 'ev1', preview: 'PROSE PREVIEW' }],
     memories: [{ id: 'm3', text: 'ES The dark room smelled of oil.' }],
+  },
+  calendar: {
+    calendars: [{ id: 'k1', name: 'ES Harrow Calendar', eras: ['ES First Age'], months: [{ name: 'ES Frost', days: 30 }], month_names: ['ES Frost'], weekdays: ['ES Lampday'], is_default: true }],
+    month_names: ['ES Frost'],
+    timelines: [{ id: 'l1', timeline_id: 'main', name: 'ES Main story' }],
+    current_time_anchor: { sequence: 2, event_time_label: 'ES Next morning', timeline_id: 'main', story_calendar: { year: 1, era: 'ES First Age', label: 'ES Next morning' } },
+    events: [{ id: 'ev2', type: 'travel', scene_tag: 'dialogue', milestone: 'ES The lamp is lit', time_advanced: 'ES Next morning', travel: { from: 'ES The Harbor', to: 'ES The Lantern Room' },
+      time_anchor: { timeline_id: 'main', event_time_label: 'ES Next morning', story_calendar: { era: 'ES First Age', label: 'ES Next morning' } } }],
+  },
+  events: {
+    events: [{ id: 'ev3', data: { ai_response: 'PROSE SPINE', player_input: 'QUOTED EVIDENCE', time_advanced: 'ES Next morning', travel: { from: 'ES The Harbor', to: 'ES The Lantern Room' } } }],
+    total: 1,
   },
 }
 
@@ -456,9 +485,11 @@ function section(source: string, anchor: string, until: string): string {
 }
 
 /** Each handler must pass its own ARCHIVE_PATHS entry to the overlay, and the
- *  two responses with a person must pass that person's fields too. */
+ *  three responses with a person must pass that person's fields too. */
 function archiveWiring(source: string): void {
   const handlers: Array<[string, string, string, keyof typeof ARCHIVE_PATHS]> = [
+    ['getEvents: async (', 'getMemories: async', 'getEvents', 'events'],
+    ['getCalendar: async (', 'getRecap: async', 'getCalendar', 'calendar'],
     ['getMemories: async (', 'getCalendar: async', 'getMemories', 'memories'],
     ['getRecap: async (', 'getThreads: async', 'getRecap', 'recap'],
     ['getThreads: async (', 'getRelationships: async', 'getThreads', 'threads'],
@@ -472,7 +503,7 @@ function archiveWiring(source: string): void {
     assert.ok(body.includes('localizeArchive('), `${handler} does not overlay its response`)
     assert.ok(body.includes('params.instanceId'), `${handler} does not overlay its response`)
     assert.ok(body.includes(`ARCHIVE_PATHS.${key}`), `${handler} does not pass ARCHIVE_PATHS.${key}`)
-    const person = key === 'relationships' || key === 'characterMemories'
+    const person = key === 'relationships' || key === 'characterMemories' || key === 'recap'
     assert.equal(
       body.includes(`ARCHIVE_PERSON_FIELDS.${key}`),
       person,
@@ -487,11 +518,31 @@ function warmWiring(source: string): void {
   assert.ok(line, 'the memory job never warms the new memories')
   assert.ok(line.includes('if (!group'), 'a group batch must never warm the Archive')
   assert.equal(line.includes('await warmArchiveTexts('), false, 'the warm must not be awaited')
+  assert.ok(source.includes('if (!group) void warmArchiveViews('), 'the memory job never warms the people and Almanac pages, or awaits them')
 }
 
 check('(g) the controller passes each handler\'s paths and the memory job warms unawaited', () => {
   archiveWiring(controllerSource)
   warmWiring(processorSource)
+})
+
+check('(g2) the page warm fills what the people and Almanac pages miss, and English reads neither', async () => {
+  const filled: string[] = []
+  let reads = 0
+  const read = {
+    relationships: async () => { reads++; return clone(FIXTURES.relationships) },
+    calendar: async () => { reads++; return clone(FIXTURES.calendar) },
+  }
+  await warmArchiveViews('000000000000000000000001', read, { language: async () => undefined })
+  assert.equal(reads, 0, 'an English save reads no page')
+  await warmArchiveViews('000000000000000000000001', read, {
+    language: async () => es(),
+    prime: itemPrime(new Map()).prime,
+    genders: genderMap({ c1: 'female' }).genders,
+    fill: (_id, _entry, items) => { filled.push(...items.map((item) => (typeof item === 'string' ? item : item.text))) },
+  })
+  for (const text of ['Wary', 'Innkeeper', 'The inn door', 'Next morning', 'The Harbor', 'Harrow Calendar']) assert.ok(filled.includes(text), `"${text}" is never warmed`)
+  await warmArchiveViews('000000000000000000000001', { ...read, relationships: async () => { throw new Error('down') } }, { language: async () => es() })
 })
 
 /** The real module, so a scenario can run the real code and a bite can run a
@@ -1066,6 +1117,8 @@ async function runBites(): Promise<void> {
   bite('the controller overlay', throwsLike(() => archiveWiring(unwrapped)))
 
   // The warm awaited: the memory job holds curation for a translation.
+  const noViews = replaceOnce(processorSource, 'if (!group) void warmArchiveViews(', 'if (false) void warmArchiveViews(', 'the page warm')
+  bite('the page warm', throwsLike(() => warmWiring(noViews)))
   const awaitedWarm = replaceOnce(processorSource, 'void warmArchiveTexts(', 'await warmArchiveTexts(', 'the unawaited warm')
   bite('the unawaited warm', throwsLike(() => warmWiring(awaitedWarm)))
 

@@ -64,12 +64,24 @@ export const ARCHIVE_MISS_CAP = 80
  */
 export const ARCHIVE_PATHS = {
   memories: ['[].text', '[].location_name'],
-  recap: ['open_threads[].text', 'bonds[].disposition', 'where', 'current_place'],
+  recap: ['open_threads[].text', 'where', 'current_place', 'when'],
   threads: ['open[].text', 'resolved[].text'],
   relationships: ['characters[].moments[].label'],
   characterMemories: ['memories[].text'],
   locations: ['current_location.name', 'places[].name'],
-  locationJournal: ['location.name', 'location.permanent_facts[]', 'location.current_state[]', 'memories[].text'],
+  locationJournal: ['location.name', 'location.permanent_facts[]', 'location.current_state[]', 'memories[].text', 'events[].time_anchor.event_time_label', 'events[].time_anchor.story_calendar.label'],
+  // The Almanac: the calendar's own words, the story's "now", and each event's
+  // time label and journey.
+  calendar: [
+    'calendars[].name', 'calendars[].eras[]', 'calendars[].months[].name', 'calendars[].month_names[]', 'calendars[].weekdays[]',
+    'month_names[]', 'timelines[].name',
+    'current_time_anchor.event_time_label', 'current_time_anchor.story_calendar.era', 'current_time_anchor.story_calendar.label',
+    'events[].time_anchor.event_time_label', 'events[].time_anchor.story_calendar.era', 'events[].time_anchor.story_calendar.label',
+    'events[].milestone', 'events[].time_advanced', 'events[].travel.from', 'events[].travel.to',
+  ],
+  // The turns themselves: only the line the app draws above one (a journey, a
+  // skip in time). The prose and the player's words are never touched.
+  events: ['events[].data.travel.from', 'events[].data.travel.to', 'events[].data.time_advanced'],
 } as const
 
 /**
@@ -80,6 +92,7 @@ export const ARCHIVE_PATHS = {
 export const ARCHIVE_PERSON_FIELDS = {
   relationships: { list: 'characters[]', fields: ['role', 'disposition'] },
   characterMemories: { list: 'character', fields: ['role'] },
+  recap: { list: 'bonds[]', fields: ['disposition'] },
 } as const
 
 /** One parsed path segment: a field name (absent for a leading `[]`) and whether it is an array. */
@@ -621,6 +634,28 @@ export async function warmArchiveTexts(
     const entry = await (deps.language ?? archiveLanguageFor)(instanceId)
     if (!entry) return
     ;(deps.fill ?? fillArchiveTexts)(instanceId, entry, wanted.slice(0, ARCHIVE_MISS_CAP))
+  } catch (err) {
+    log.warn('archive_language.warm_failed', { error: (err as Error).message })
+  }
+}
+
+/**
+ * Warm the people and Almanac pages a turn just changed (a bond's standing, what
+ * passed between them, a journey, the time), so they are not English on their
+ * next open either. It runs the pages' own overlay and drops the result: the
+ * misses go to the background fill. English reads nothing more. Never throws.
+ */
+export async function warmArchiveViews(
+  instanceId: string,
+  read: { relationships: () => Promise<unknown>; calendar: () => Promise<unknown> },
+  deps: ArchiveLanguageDeps = {},
+): Promise<void> {
+  try {
+    const entry = await (deps.language ?? archiveLanguageFor)(instanceId)
+    if (!entry) return
+    const known = { ...deps, language: async () => entry }
+    await localizeArchive(instanceId, await read.relationships(), ARCHIVE_PATHS.relationships, known, ARCHIVE_PERSON_FIELDS.relationships)
+    await localizeArchive(instanceId, await read.calendar(), ARCHIVE_PATHS.calendar, known)
   } catch (err) {
     log.warn('archive_language.warm_failed', { error: (err as Error).message })
   }
