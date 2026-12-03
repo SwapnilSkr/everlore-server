@@ -40,6 +40,7 @@ import { ObjectId } from 'mongodb'
 import {
   appLanguageEntry,
   localizeTemplateRows,
+  localizeWorldTitles,
   localizeWorldTemplates,
   searchTemplateIds,
   storeWorldSearchText,
@@ -60,7 +61,9 @@ import {
   type AuthoredLanguageWarm,
   type GroupAuthoredRequest,
 } from '../src/services/group-chat/authored-language'
-import { enabledReplyLanguages, type ReplyLanguageEntry } from '../src/utils/reply-language'
+import { draftImagePrompt } from '../src/services/autofill.service'
+import { decorateImagePrompt, finishImagePrompt } from '../src/services/image.service'
+import { draftLanguageRule, enabledReplyLanguages, type ReplyLanguageEntry } from '../src/utils/reply-language'
 import type { WorldTemplateDoc } from '../src/models/world-template.model'
 import type { WorldTextTranslationDoc } from '../src/models/world-text-translation.model'
 
@@ -824,6 +827,72 @@ check('(y2) a private world is never sent to the translator: not by the fill, no
   assert.ok(section(controller, '  publish: async (', 'warmWorldLanguage(stored').includes("stored.visibility !== 'private'"), 'publishing privately translates the world')
 })
 
+// ── (y3) the other places a world's title is shown ─────────────────────────
+const read = (path: string) => readFileSync(`${root}/${path}`, 'utf8')
+const titleSources = {
+  routes: read('src/routes/template.routes.ts'),
+  chats: read('src/services/group-chat/chats.ts'),
+  keepsakes: read('src/services/media/keepsakes.ts'),
+  blocks: read('src/services/moderation.service.ts'),
+}
+function titleWiring(s: typeof titleSources) {
+  for (const [anchor, until] of [["'/starter',", "'/starter-choices',"], ["'/starter-choices',", "'/mine/list',"]] as const) {
+    const route = section(s.routes, anchor, until)
+    assert.ok(route.includes('localizeWorldTemplates(') && route.includes("appLanguageEntry(headers['x-app-language'])"), `${anchor} a first story card stays English`)
+  }
+  assert.ok(section(s.chats, 'async function listGroupChats(', 'const chats:').includes('localizeWorldTitles(storedTemplates, { entry, requesterId: playerId })'), 'the Chats list titles stay English')
+  assert.ok(section(s.chats, 'async function listGroupChats(', 'const chats:').includes('creator_id: 1'), 'the Chats list cannot tell the player\'s own group')
+  assert.ok(section(s.keepsakes, 'async function listKeepsakes(', 'const templateById').includes('localizeWorldTitles('), 'a keepsake\'s world stays English')
+  assert.ok(section(s.blocks, 'async listBlocks(', 'return {').includes('localizeWorldTitles('), 'a blocked world stays English')
+}
+check('(y3) starter cards, chat rows, keepsakes and blocked worlds carry the translated title', async () => {
+  titleWiring(titleSources)
+  const asked: string[] = []
+  const deps: WorldLanguageDeps = { prime: async (_lang, texts, warm) => {
+    for (const raw of texts) {
+      const text = typeof raw === 'string' ? raw : raw.text
+      asked.push(text)
+      if (text === 'The Lantern Coast') warm.values.set(cacheInput(entry('pt'), text), 'A Costa da Lanterna')
+    }
+  } }
+  const rows = [alpha, beta]
+  assert.equal(await localizeWorldTitles(rows, { entry: undefined }, deps), rows, 'English must return the same array')
+  const out = await localizeWorldTitles(rows, { entry: entry('pt'), requesterId: null }, deps)
+  assert.deepEqual(asked, [alpha.title, beta.title], 'only the titles are looked up')
+  assert.deepEqual(out[0], { ...alpha, title: 'A Costa da Lanterna' }, 'only the title changes')
+  assert.equal(out[1], beta, 'a miss keeps its object')
+  const own = await localizeWorldTitles([alpha], { entry: entry('pt'), requesterId: String(alpha.creator_id) }, deps)
+  assert.equal(own[0], alpha, "the player's own world keeps its words")
+})
+
+// ── (y4) a draft is written in the creator's app language ──────────────────
+function draftWiring(autofill: string, group: string, control: string) {
+  assert.equal(autofill.split("...draftLanguageRule(input.language, ['narrative_style'])").length - 1, 2, 'a world or character draft ignores the app language')
+  assert.equal(group.split('...draftLanguageRule(form.language)').length - 1, 3, 'a group draft call ignores the app language')
+  assert.equal(control.split("language: appLanguageEntry(headers['x-app-language'])").length - 1, 2, 'a draft route does not read the app language')
+}
+const autofillSource = read('src/services/autofill.service.ts')
+const groupDraftSource = read('src/services/group-chat/draft.ts')
+check("(y4) every draft call is told the creator's language; English prompts gain nothing", () => {
+  draftWiring(autofillSource, groupDraftSource, controller)
+  assert.deepEqual(draftLanguageRule(undefined, ['visual']), [])
+  const [rule] = draftLanguageRule(entry('es'), ['narrative_style', 'visual'])
+  assert.ok(rule.includes('in Spanish') && rule.includes('Keep "narrative_style" and "visual" in English.'))
+})
+
+check('(y5) a drafted picture description carries no English instructions, and gains them when the picture is made', () => {
+  const core = 'Um portal de pedra coberto de musgo'
+  const shown = draftImagePrompt(core, 'noir', entry('pt'))
+  assert.equal(shown, core)
+  assert.equal(draftImagePrompt(`Uma torre. ${'névoa '.repeat(99)}`.slice(0, 500), 'noir', entry('pt')), 'Uma torre.')
+  assert.ok(draftImagePrompt('névoa '.repeat(99).slice(0, 500), 'noir', entry('pt')).endsWith('névoa'))
+  assert.equal(draftImagePrompt(core, 'noir'), decorateImagePrompt(core, 'noir'))
+  assert.equal(finishImagePrompt(shown, 'noir'), decorateImagePrompt(core, 'noir'))
+  const done = decorateImagePrompt(core, 'noir')
+  assert.equal(finishImagePrompt(done, 'noir'), done)
+  assert.ok(controller.includes("appLanguageEntry(headers['x-app-language']) ? finishImagePrompt(body.prompt, body.narrative_style) : body.prompt"), 'the picture route sends a bare description')
+})
+
 // ── (z) a solo save's opening frame shows its world in the save's language ─
 const playWsSource = readFileSync(`${root}/src/services/play-ws.service.ts`, 'utf8')
 function soloFrameWiring(source: string) {
@@ -1166,6 +1235,12 @@ async function runBites(): Promise<void> {
     'the solo frame overlay',
   )
   bite('the solo frame overlay', throwsLike(() => soloFrameWiring(noSoloFrame)))
+
+  // A title left as stored, in each of the places that show one.
+  const raw = (source: string, from: string, label: string) => replaceOnce(source, from, 'untranslated(', label)
+  bite('the chat title', throwsLike(() => titleWiring({ ...titleSources, chats: raw(titleSources.chats, 'localizeWorldTitles(stored', 'the chat title') })))
+  bite('the starter cards', throwsLike(() => titleWiring({ ...titleSources, routes: raw(titleSources.routes, 'await localizeWorldTemplates(templates.map(', 'the starter cards') })))
+  bite('the draft language', throwsLike(() => draftWiring(autofillSource, replaceOnce(groupDraftSource, 'personDraftPrompt(form.adult), ...draftLanguageRule(form.language)', 'personDraftPrompt(form.adult)', 'the draft language'), controller)))
 
   // The language guard removed: an English save reads the cache on every load.
   const noEntityGuard = replaceOnce(playWsSource, 'const entityNames = soloEntry && instanceId', 'const entityNames = instanceId', 'the entity names guard')

@@ -3,7 +3,7 @@ import { rateLimit } from '../middleware/rate-limit'
 import type { AuthUser } from '../middleware/auth'
 import { templateService } from '../services/template.service'
 import { deletionService } from '../services/deletion.service'
-import { imageService } from '../services/image.service'
+import { finishImagePrompt, imageService } from '../services/image.service'
 import { autofillService } from '../services/autofill.service'
 import type { Static } from '@sinclair/typebox'
 import type { CreateTemplateBody, GroupDraftBody, UpdateTemplateBody } from '../schemas/template.schema'
@@ -133,7 +133,7 @@ export const templateController = {
     headers,
   }: {
     user: AuthUser | null
-    body: { prompt: string }
+    body: { prompt: string; narrative_style?: string }
     headers: Record<string, string | undefined>
   }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
@@ -151,7 +151,9 @@ export const templateController = {
       headers['x-idempotency-key'] || crypto.randomUUID(),
     )
     try {
-      return await imageService.generatePreview(body.prompt)
+      return await imageService.generatePreview(
+        appLanguageEntry(headers['x-app-language']) ? finishImagePrompt(body.prompt, body.narrative_style) : body.prompt,
+      )
     } catch (error) {
       await billingService.release(user.id, reservation.reservation_id)
       throw error
@@ -210,6 +212,7 @@ export const templateController = {
       isSentient: body.is_sentient ?? (body.target === 'character'),
       isNsfwCapable: body.is_nsfw_capable ?? false,
       narrativeStyle: body.narrative_style,
+      language: appLanguageEntry(headers['x-app-language']),
     }
     const reservation = await billingService.reserve(
       user.id,
@@ -272,7 +275,7 @@ export const templateController = {
     try {
       // Loaded lazily: audits that stub `src/ai` or the env load this controller.
       const { draftGroup } = await import('../services/group-chat/draft')
-      return { draft: await draftGroup(body, user.id) }
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }
     } catch (error) {
       for (const reservation of reservations) await billingService.release(user.id, reservation)
       throw error

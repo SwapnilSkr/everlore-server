@@ -1282,7 +1282,7 @@ const draftMutations: Mutation[] = [
     `    try {
       // Loaded lazily: audits that stub \`src/ai\` or the env load this controller.
       const { draftGroup } = await import('../services/group-chat/draft')
-      return { draft: await draftGroup(body, user.id) }
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }
     } catch (error) {
       for (const reservation of reservations) await billingService.release(user.id, reservation)
       throw error
@@ -1290,7 +1290,7 @@ const draftMutations: Mutation[] = [
     `    try {
       // Loaded lazily: audits that stub \`src/ai\` or the env load this controller.
       const { draftGroup } = await import('../services/group-chat/draft')
-      return { draft: await draftGroup(body, user.id) }
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }
     } catch (error) {
       throw error
     }`]] },
@@ -1335,20 +1335,20 @@ const draftMutations: Mutation[] = [
     try {
       // Loaded lazily: audits that stub \`src/ai\` or the env load this controller.
       const { draftGroup } = await import('../services/group-chat/draft')
-      return { draft: await draftGroup(body, user.id) }`,
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }`,
     `    } catch (error) {
       throw error
     }
     try {
       // Loaded lazily: audits that stub \`src/ai\` or the env load this controller.
       const { draftGroup } = await import('../services/group-chat/draft')
-      return { draft: await draftGroup(body, user.id) }`]] },
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }`]] },
   { name: 'draft reserves the wrong Ink action', check: draftInk, edits: [[draftController, "          'group_draft_person',", "          'character_autofill',"]] },
   { name: 'draft Ink cost key missing', check: draftInk, edits: [[draftCatalog, '    group_draft_person: 12,\n', '']] },
   { name: 'draft route reads world templates', check: draftNoWorlds, edits: [[draftController,
-    '      return { draft: await draftGroup(body, user.id) }',
+    '      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }',
     `      await templateService.getById('000000000000000000000001')
-      return { draft: await draftGroup(body, user.id) }`]] },
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }`]] },
   { name: 'draft provider failure blames the player', check: draftProvider, edits: [[draftFile,
     "    throw new HttpError(503, 'Try again in a moment.')",
     '    return failed()']] },
@@ -1359,7 +1359,7 @@ const draftMutations: Mutation[] = [
     `    try {
       // Loaded lazily: audits that stub \`src/ai\` or the env load this controller.
       const { draftGroup } = await import('../services/group-chat/draft')
-      return { draft: await draftGroup(body, user.id) }
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }
     } catch (error) {
       for (const reservation of reservations) await billingService.release(user.id, reservation)
       throw error
@@ -1367,7 +1367,7 @@ const draftMutations: Mutation[] = [
     `    try {
       // Loaded lazily: audits that stub \`src/ai\` or the env load this controller.
       const { draftGroup } = await import('../services/group-chat/draft')
-      return { draft: await draftGroup(body, user.id) }
+      return { draft: await draftGroup({ ...body, language: appLanguageEntry(headers['x-app-language']) }, user.id) }
     } catch (error) {
       throw error
     }`]] },

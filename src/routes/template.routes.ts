@@ -17,6 +17,7 @@ import { HttpError } from '../utils/http-error'
 import { VALIDATION_MESSAGE } from '../utils/validation-response'
 import { templateService } from '../services/template.service'
 import { publicTemplate } from '../utils/template-public-projection'
+import { appLanguageEntry, localizeWorldTemplates } from '../services/world-language.service'
 
 /**
  * A list query outside the schema is a bad request, not an unprocessable entity.
@@ -76,20 +77,29 @@ export const templateRoutes = new Elysia({ prefix: '/templates' })
   // Must precede /:id or the shelf list would be read as an id.
   .get('/genres', (ctx) => templateController.listGenres(ctx))
 
-  .get('/starter', async ({ user }) => {
+  .get('/starter', async ({ user, headers }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     const template = await templateService.starter(user.id)
-    return { template: template ? publicTemplate(template) : null }
+    if (!template) return { template: null }
+    const [shown] = await localizeWorldTemplates([publicTemplate(template)], {
+      entry: appLanguageEntry(headers['x-app-language']), requesterId: user.id,
+    })
+    return { template: shown }
   })
 
   // The four cards a new player picks from. Declared before /:id, like /starter,
   // or the path would be read as an id.
-  .get('/starter-choices', async ({ user, query }) => {
+  .get('/starter-choices', async ({ user, query, headers }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     const count = parseStarterCount(query.count)
     const exclude = parseStarterExclude(query.exclude)
     const templates = await templateService.starterChoices(user.id, count, exclude)
-    return { templates: templates.map(publicTemplate) }
+    // A new player's first stories read in the app's language, like Explore.
+    return {
+      templates: await localizeWorldTemplates(templates.map((template) => publicTemplate(template)), {
+        entry: appLanguageEntry(headers['x-app-language']), requesterId: user.id,
+      }),
+    }
   })
 
   .get('/mine/list', (ctx) => templateController.listMine(ctx), { query: MyTemplateQueryParams })

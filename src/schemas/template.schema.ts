@@ -111,6 +111,7 @@ export const PublishTemplateBody = t.Object({
 
 export const GenerateImageBody = t.Object({
   prompt: t.String({ minLength: 4, maxLength: FIELD_LIMITS.imagePrompt }),
+  narrative_style: t.Optional(t.String({ maxLength: 40 })),
 })
 
 /** Image bytes are validated again from their decoded content server-side. */

@@ -118,6 +118,16 @@ export function decorateImagePrompt(core: string, narrativeStyle?: string): stri
 }
 
 /**
+ * A prompt that reaches the generator without its style and composition gains
+ * them. Only the app in another language sends one: its creator is shown the
+ * description alone, never a block of English instructions (see autofill).
+ */
+export function finishImagePrompt(prompt: string, narrativeStyle?: string): string {
+  if (prompt.includes(COMPOSITION)) return prompt
+  return `${prompt.trim()}. ${hintText(STYLE_HINT[narrativeStyle || ''] || DEFAULT_HINT)}. ${COMPOSITION}.`
+}
+
+/**
  * The world's art style for media prompts (contract media §3.1): the style
  * key and its media render phrase (the per-key `media` override when the
  * cover render carries a mood word, else the render itself). A missing or

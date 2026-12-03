@@ -34,9 +34,9 @@ export const instanceController = {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
     return listGroupThreads(params.id, user.id)
   },
-  groupChats: async ({ user }: { user: AuthUser | null }) => {
+  groupChats: async ({ user, headers }: { user: AuthUser | null; headers: Record<string, string | undefined> }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
-    return listGroupChats(user.id)
+    return listGroupChats(user.id, new Date(), appLanguageEntry(headers?.['x-app-language']))
   },
 
   // The four list/status handlers below carry a world's template summary ("Your

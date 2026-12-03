@@ -6,6 +6,8 @@ import type { WorldTemplateDoc } from '../../models/world-template.model'
 import { idString, parseObjectId } from '../../utils/mongo-id'
 import { groupFaces, groupPendingFrom } from './public'
 import { refreshGroupTimezone } from './ideas'
+import { localizeWorldTitles } from '../world-language.service'
+import type { ReplyLanguageEntry } from '../../utils/reply-language'
 import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../../utils/adult-consent'
 
 /** The Chats list reads a small window of the room and the direct threads'
@@ -182,7 +184,7 @@ export async function groupAdultAllowed(playerId: ObjectId): Promise<boolean> {
 /** One request builds the whole Chats tab: the player's group saves, newest
  *  activity first. Queries: three fixed reads (saves, templates, cards) plus
  *  two event reads per chat — the room's recent window and its direct threads. */
-export async function listGroupChats(playerId: string, now = new Date()): Promise<{ chats: GroupChatRow[] }> {
+export async function listGroupChats(playerId: string, now = new Date(), entry?: ReplyLanguageEntry): Promise<{ chats: GroupChatRow[] }> {
   const instances = await worldInstances().find(
     { player_id: parseObjectId(playerId), 'meta.is_archived': { $ne: true }, group_state: { $exists: true } },
     { projection: {
@@ -198,14 +200,17 @@ export async function listGroupChats(playerId: string, now = new Date()): Promis
   const adultAllowed = await groupAdultAllowed(parseObjectId(playerId))
 
   const templateIds = [...new Map(instances.map(instance => [instance.template_id.toHexString(), instance.template_id])).values()]
-  const [templates, cards] = await Promise.all([
+  const [storedTemplates, cards] = await Promise.all([
     worldTemplates().find({ _id: { $in: templateIds } }, {
-      projection: { _id: 1, title: 1, image_url: 1, image_thumb_url: 1, seed_cast: 1 },
+      projection: { _id: 1, title: 1, image_url: 1, image_thumb_url: 1, seed_cast: 1, creator_id: 1 },
     }).toArray(),
     characters().find({ instance_id: { $in: instances.map(instance => instance._id) } }, {
       projection: { _id: 1, instance_id: 1, canonical_name: 1 },
     }).toArray(),
   ])
+  // The list is an app screen, so a group's title matches Explore; the chat
+  // itself follows its own language.
+  const templates = await localizeWorldTitles(storedTemplates, { entry, requesterId: playerId })
   const templateById = new Map(templates.map(template => [idString(template._id), template]))
   const cardsByInstance = new Map<string, CharacterProfileDoc[]>()
   for (const card of cards) {

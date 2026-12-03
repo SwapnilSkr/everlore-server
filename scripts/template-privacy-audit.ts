@@ -89,7 +89,7 @@ mock.module('../worker/lib/template-cast-extractor', () => ({ extractTemplateCas
 mock.module('../src/services/moderation.service', () => ({ moderationService: { discoveryFilter: async () => ({}) } }))
 mock.module('../src/middleware/rate-limit', () => ({ rateLimit: unavailable }))
 mock.module('../src/services/deletion.service', () => ({ deletionService: {} }))
-mock.module('../src/services/image.service', () => ({ imageService: {} }))
+mock.module('../src/services/image.service', () => ({ imageService: {}, finishImagePrompt: (prompt: string) => prompt }))
 mock.module('../src/services/autofill.service', () => ({ autofillService: {} }))
 mock.module('../src/services/billing.service', () => ({ billingService: {} }))
 mock.module('../src/utils/can-forge', () => ({ canForge: unavailable }))

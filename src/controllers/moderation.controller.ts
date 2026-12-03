@@ -1,5 +1,6 @@
 import type { AuthUser } from '../middleware/auth'
 import { moderationService } from '../services/moderation.service'
+import { appLanguageEntry } from '../services/world-language.service'
 import { rateLimit } from '../middleware/rate-limit'
 import { HttpError } from '../utils/http-error'
 import type { ReportReason, ReportTargetType } from '../models/content-report.model'
@@ -37,8 +38,8 @@ export const moderationController = {
     })
   },
 
-  listBlocks: async ({ user }: { user: AuthUser | null }) =>
-    moderationService.listBlocks(requireUser(user).id),
+  listBlocks: async ({ user, headers }: { user: AuthUser | null; headers: Record<string, string | undefined> }) =>
+    moderationService.listBlocks(requireUser(user).id, appLanguageEntry(headers?.['x-app-language'])),
 
   createBlock: async ({
     user,

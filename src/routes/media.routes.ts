@@ -4,6 +4,7 @@ import { requestSelfie } from '../services/media/selfie'
 import { requestVoice } from '../services/media/service'
 import { requestPicture, requestPersonaPortrait, requestPortrait, requestVideo, requestTurnVideo } from '../services/media/visual'
 import { hideKeepsake, listKeepsakes } from '../services/media/keepsakes'
+import { appLanguageEntry } from '../services/world-language.service'
 import { mediaUsage } from '../services/media/usage'
 import { mediaEnabled } from '../services/media/config'
 import { HttpError } from '../utils/http-error'
@@ -109,9 +110,9 @@ export const mediaRoutes = new Elysia()
     if (!mediaEnabled()) throw new HttpError(404, 'That moment could not be found.')
     return mediaUsage(parseObjectId(user.id))
   })
-  .get('/media/keepsakes', async ({ user, query }) => {
+  .get('/media/keepsakes', async ({ user, query, headers }) => {
     if (!user) throw new HttpError(401, 'Sign in to continue.')
-    return listKeepsakes(user.id, { ...(query?.kind ? { kind: query.kind } : {}), ...(query?.before ? { before: query.before } : {}), ...(query?.limit ? { limit: query.limit } : {}) })
+    return listKeepsakes(user.id, { ...(query?.kind ? { kind: query.kind } : {}), ...(query?.before ? { before: query.before } : {}), ...(query?.limit ? { limit: query.limit } : {}) }, appLanguageEntry(headers['x-app-language']))
   }, {
     query: t.Optional(t.Object({
       kind: t.Optional(t.String()),

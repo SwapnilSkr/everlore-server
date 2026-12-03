@@ -4,6 +4,8 @@ import { HttpError } from '../../utils/http-error'
 import { parseObjectId } from '../../utils/mongo-id'
 import type { MediaAssetDoc, PortraitRef } from '../../models/media.model'
 import { portraitUrl } from './portraits'
+import { localizeWorldTitles } from '../world-language.service'
+import type { ReplyLanguageEntry } from '../../utils/reply-language'
 
 /**
  * Keepsakes (contract everlore-docs/phases/keepsakes.md §4): everything the
@@ -147,6 +149,7 @@ function parseListQuery(query: { kind?: string; before?: string; limit?: string 
 export async function listKeepsakes(
   playerId: string,
   query: { kind?: string; before?: string; limit?: string } = {},
+  entry?: ReplyLanguageEntry,
 ): Promise<KeepsakePage> {
   const pid = parseObjectId(playerId)
   const { kinds, cursor, limit } = parseListQuery(query)
@@ -195,9 +198,9 @@ export async function listKeepsakes(
     const characterById = new Map(characters.map((c) => [c._id.toHexString(), c]))
     const personaById = new Map(personas.map((p) => [p._id.toHexString(), p]))
     const templateIds = distinctIds(instances.map((i) => i.template_id))
-    const templates = templateIds.length
+    const templates = await localizeWorldTitles(templateIds.length
       ? await mongoColl.worldTemplates().find({ _id: { $in: templateIds } }).toArray()
-      : []
+      : [], { entry, requesterId: playerId })
     const templateById = new Map(templates.map((t) => [t._id.toHexString(), t]))
     const leads = instanceIds.length
       ? await mongoColl.characters().find({ instance_id: { $in: instanceIds }, is_protagonist: true }).toArray()

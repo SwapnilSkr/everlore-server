@@ -48,6 +48,18 @@ const REGISTRY: readonly ReplyLanguageEntry[] = [
   },
 ]
 
+/**
+ * The rule a creation draft carries when the creator's app is in this language.
+ * English adds nothing, so its prompts stay byte for byte as they were.
+ * `english` names the fields the server or the painter reads, never a person.
+ */
+export function draftLanguageRule(entry: ReplyLanguageEntry | undefined, english: readonly string[] = []): string[] {
+  if (!entry) return []
+  return [
+    `LANGUAGE: write every value a person reads in ${entry.name}, whatever language the form is in.${entry.variety ? ` Use ${entry.variety}.` : ''} Names the form gives you stay exactly as written, and the JSON keys stay as given.${english.length ? ` Keep ${english.map((field) => `"${field}"`).join(' and ')} in English.` : ''}`,
+  ]
+}
+
 export function enabledReplyLanguages(
   enabledCodes: readonly string[] = env.REPLY_LANGUAGES || [],
 ): ReplyLanguageEntry[] {

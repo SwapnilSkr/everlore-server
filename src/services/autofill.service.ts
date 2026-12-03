@@ -1,7 +1,8 @@
 import { callLLM, AI_MODELS } from '../ai'
-import { decorateImagePrompt, VISUAL_CORE_MAX } from './image.service'
+import { decorateImagePrompt, scrubDeviceLeakage, VISUAL_CORE_MAX } from './image.service'
 import { isValidStyleKey } from '../utils/narrative-styles'
 import { HttpError } from '../utils/http-error'
+import { draftLanguageRule, type ReplyLanguageEntry } from '../utils/reply-language'
 
 /**
  * One-shot creation autofill. Drafts an ENTIRE world or character from a short
@@ -10,6 +11,20 @@ import { HttpError } from '../utils/http-error'
  * (gemini-2.5-flash-lite by default) with JSON output. Everything it returns is
  * a suggestion the creator can freely edit before forging.
  */
+
+/**
+ * The drafted picture description. A creator using the app in another language
+ * sees it alone, in that language; `finishImagePrompt` adds the style and
+ * composition when the picture is made.
+ */
+export function draftImagePrompt(core: string, style: string, language?: ReplyLanguageEntry): string {
+  if (!language) return decorateImagePrompt(core, style)
+  const shown = scrubDeviceLeakage(core.replace(/^["']|["']$/g, ''))
+  if (core.length < VISUAL_CORE_MAX) return shown
+  // Cut at the limit, and now in plain sight: end on a whole sentence or word.
+  const cut = shown.slice(0, VISUAL_CORE_MAX)
+  return cut.match(/^[\s\S]*[.!?](?=\s|$)/)?.[0] ?? cut.replace(/\s+\S*$/, '')
+}
 
 /** Shared rules for the bare `visual` core (server wraps with decorateImagePrompt). */
 const VISUAL_CORE_RULES = [
@@ -88,6 +103,8 @@ interface AutofillInput {
   isSentient: boolean
   isNsfwCapable: boolean
   narrativeStyle?: string
+  /** The creator's app language; absent is English. */
+  language?: ReplyLanguageEntry
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────
@@ -129,7 +146,7 @@ function cleanStyle(v: any, fallback = ''): string {
 function cleanTags(v: any): string[] {
   if (!Array.isArray(v)) return []
   return v
-    .map((t) => String(t).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''))
+    .map((t) => String(t).trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, ''))
     .filter((t) => t.length > 0 && t.length <= DRAFT.sceneTag)
     .slice(0, 8)
 }
@@ -217,6 +234,7 @@ export const autofillService = {
         : styleGuidance(input.isNsfwCapable),
       'Stay within every field\'s character limit — be vivid but concise; do not pad to fill space.',
       'Make it vivid, specific, and genuinely fun to play — avoid generic medieval filler unless the brief asks for it.',
+      ...draftLanguageRule(input.language, ['narrative_style']),
     ].join('\n')
 
     const user = input.brief?.trim()
@@ -247,7 +265,7 @@ export const autofillService = {
       scene_tags: cleanTags(j.scene_tags),
       stats: cleanStats(j.stats),
       flags: cleanFlags(j.flags),
-      image_prompt: decorateImagePrompt(str(j.visual, DRAFT.visualCore, str(j.title, DRAFT.title)), style),
+      image_prompt: draftImagePrompt(str(j.visual, DRAFT.visualCore, str(j.title, DRAFT.title)), style, input.language),
     }
   },
 
@@ -274,6 +292,7 @@ export const autofillService = {
         : styleGuidance(input.isNsfwCapable),
       'Stay within every field\'s character limit — be vivid but concise; do not pad to fill space.',
       'Give them a distinct, memorable voice — not a generic assistant.',
+      ...draftLanguageRule(input.language, ['narrative_style']),
     ].join('\n')
 
     const user = input.brief?.trim()
@@ -301,7 +320,7 @@ export const autofillService = {
       backstory: str(j.backstory, DRAFT.backstory),
       narrative_style: style,
       style_notes: str(j.style_notes, DRAFT.styleNotes),
-      image_prompt: decorateImagePrompt(str(j.visual, DRAFT.visualCore, str(j.name, DRAFT.name)), style),
+      image_prompt: draftImagePrompt(str(j.visual, DRAFT.visualCore, str(j.name, DRAFT.name)), style, input.language),
     }
   },
 }

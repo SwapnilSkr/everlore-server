@@ -3,6 +3,7 @@ import { AI_MODELS } from '../../ai/models'
 import type { WorldTemplateDoc } from '../../models/world-template.model'
 import { HttpError } from '../../utils/http-error'
 import { log } from '../../utils/logger'
+import { draftLanguageRule, type ReplyLanguageEntry } from '../../utils/reply-language'
 import type { RelationshipInitializationKind } from '../../utils/relationship-baseline'
 import { checkGroupText, groupTextGateModel, groupTextLines } from './text-gate'
 import type { GroupStatusLines, GroupTraits, NamedLine } from './types'
@@ -51,6 +52,8 @@ export interface GroupDraftInput {
   setting: string
   adult: boolean
   people: GroupDraftPerson[]
+  /** The creator's app language; absent is English. Set by the server only. */
+  language?: ReplyLanguageEntry
 }
 
 export interface GroupDraftCastMember {
@@ -446,7 +449,7 @@ async function draftGroupWords(form: GroupDraftInput, attempts: number): Promise
       responseFormat: { type: 'json_object' },
       purpose: 'group_draft',
       messages: [
-        { role: 'system', content: GROUP_DRAFT_PROMPT },
+        { role: 'system', content: [GROUP_DRAFT_PROMPT, ...draftLanguageRule(form.language)].join('\n') },
         {
           role: 'user',
           content: JSON.stringify({
@@ -487,7 +490,7 @@ async function draftPersonWords(
       responseFormat: { type: 'json_object' },
       purpose: 'group_draft_person',
       messages: [
-        { role: 'system', content: personDraftPrompt(form.adult) },
+        { role: 'system', content: [personDraftPrompt(form.adult), ...draftLanguageRule(form.language)].join('\n') },
         {
           role: 'user',
           content: JSON.stringify({
@@ -567,7 +570,7 @@ async function draftSameyHeatedLines(
       responseFormat: { type: 'json_object' },
       purpose: 'group_draft_person',
       messages: [
-        { role: 'system', content: heatedRedraftPrompt(doNotRepeat.length > 0) },
+        { role: 'system', content: [heatedRedraftPrompt(doNotRepeat.length > 0), ...draftLanguageRule(form.language)].join('\n') },
         {
           role: 'user',
           content: JSON.stringify({

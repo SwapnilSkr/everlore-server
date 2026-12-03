@@ -17,6 +17,8 @@ import { deletionService } from './deletion.service'
 import { loadGroupMembers } from './group-chat/instance'
 import { groupMessages, groupThreadFilter, validGroupThread } from './group-chat/memory'
 import { discoveryReviewFilter } from '../utils/world-review'
+import { localizeWorldTitles } from './world-language.service'
+import type { ReplyLanguageEntry } from '../utils/reply-language'
 
 const users = () => mongoColl.users()
 const worldTemplates = () => mongoColl.worldTemplates()
@@ -96,9 +98,9 @@ export const moderationService = {
     )
   },
 
-  async listBlocks(userId: string) {
+  async listBlocks(userId: string, entry?: ReplyLanguageEntry) {
     const blocks = await this.blocksFor(userId)
-    const [blockedUsers, blockedTemplates] = await Promise.all([
+    const [blockedUsers, storedTemplates] = await Promise.all([
       blocks.users.length
         ? users()
             .find({ _id: { $in: blocks.users } }, { projection: { username: 1 } })
@@ -113,6 +115,7 @@ export const moderationService = {
             .toArray()
         : Promise.resolve([]),
     ])
+    const blockedTemplates = await localizeWorldTitles(storedTemplates, { entry, requesterId: userId })
 
     return {
       users: blockedUsers.map((user) => ({

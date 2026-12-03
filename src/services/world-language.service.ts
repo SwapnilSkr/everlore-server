@@ -285,6 +285,23 @@ export async function localizeWorldTemplates<T extends Partial<WorldTemplateDoc>
 }
 
 /**
+ * Worlds whose title alone is shown beside something else (a chat row, a
+ * keepsake, a blocked world), with that title in the app's language. Only the
+ * title is looked up, never the lore a stored world also carries. The
+ * requester's own worlds keep their words; an unchanged row keeps its object.
+ */
+export async function localizeWorldTitles<T extends { title?: string; creator_id?: WorldTemplateDoc['creator_id'] }>(
+  worlds: T[],
+  params: { entry?: ReplyLanguageEntry; requesterId?: string | null },
+  deps: WorldLanguageDeps = {},
+): Promise<T[]> {
+  if (!params.entry || !worlds.length) return worlds
+  const thin: Array<Partial<WorldTemplateDoc>> = worlds.map((world) => ({ title: world.title, creator_id: world.creator_id }))
+  const shown = await localizeWorldTemplates(thin, params, deps)
+  return worlds.map((world, index) => shown[index] === thin[index] ? world : { ...world, title: shown[index].title })
+}
+
+/**
  * The rows of a list that carry a world's template summary ("Tus Reinos", the
  * realm's stories, a world's play status), with each summary shown in the app's
  * language. The summary is the same projection the world page uses, so the same
