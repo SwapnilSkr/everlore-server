@@ -249,6 +249,20 @@ export async function openingInLanguage(
   const glossary = [...people, ...places]
   const count = deps.countTokens ?? defaultCountTokens
 
+  // The world's page already shows this opening in the player's language, and
+  // publishing a world translates it. Starting the story with the same words
+  // needs no model call and cannot differ from the page. It was accepted when it
+  // was stored, so only the formatting the story reads is checked again: a
+  // title it rightly translated ("Mrs. Kowalski") is not a lost name.
+  const { cachedEnglishAuthoredText } = await import('./group-chat/authored-language')
+  const page = await cachedEnglishAuthoredText(entry, opening)
+  if (page && !witnessProblem(
+    { player: '', prose: opening },
+    { player: '', prose: page, parsed: true, playerCopied: false },
+    [],
+    { markersOnProse: true },
+  )) return { shown: page, english: opening, status: 'translated' }
+
   try {
     return await cachedDerivation<OpeningLanguageResult>(
       'opening_language',

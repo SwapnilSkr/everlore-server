@@ -1,6 +1,8 @@
 import { callLLM } from '../../src/ai/client'
 import { AI_MODELS } from '../../src/ai/models'
+import { env } from '../../src/config/env'
 import { countTokens as defaultCountTokens } from '../../src/utils/token-counter'
+import { hedgedCall } from './hedged-call'
 
 /**
  * The hidden English copy of a non-English turn (the *witness*), made straight
@@ -14,6 +16,14 @@ import { countTokens as defaultCountTokens } from '../../src/utils/token-counter
 
 export const WITNESS_COPY_TIMEOUT_MS = 12_000
 export const WITNESS_COPY_MAX_TOKENS = 4_000
+/**
+ * Steady hosts first. Timed on 50 stored turns sent to every route at once
+ * (2026-12-03): the automatic route p50 1.1 s, p90 3.1 s, max 4.6 s; Nebius 1.1,
+ * 1.8, 2.7; CoreWeave 1.4, 1.7, 2.9. The backup starts at the other one, and
+ * every other host stays a fallback for both.
+ */
+const COPY_HOSTS = ['Nebius', 'CoreWeave', 'Fireworks'] as const
+const BACKUP_HOSTS = ['CoreWeave', 'Fireworks', 'Nebius'] as const
 const TOKEN_GROWTH = 1.5
 const TOKEN_HEADROOM = 200
 
@@ -70,6 +80,9 @@ export interface WitnessCopyRequest {
   /** Hide the reasoning channel where the client supports it: this is a short,
    *  deterministic translation and the visible JSON must not share the budget. */
   noReasoning: boolean
+  /** Hosts to try first; never on the metadata retry. */
+  hostOrder?: readonly string[]
+  traceRole?: 'primary' | 'hedge' | 'fallback'
   signal?: AbortSignal
 }
 
@@ -84,6 +97,8 @@ export interface WitnessCopyDeps {
   /** Production omits both; the defaults are the witness model and its retry. */
   primaryModel?: string
   retryModel?: string
+  /** Test seam; production uses `WITNESS_COPY_HEDGE_MS`. 0 sends no backup. */
+  hedgeMs?: number
   countTokens?: (text: string) => number
 }
 
@@ -378,8 +393,7 @@ async function callWitnessCopy(request: WitnessCopyRequest): Promise<WitnessCopy
   return { content, finishReason }
 }
 
-interface AttemptOutcome {
-  problem: WitnessProblemReason | null
+interface AcceptedCopy {
   player: string
   prose: string
 }
@@ -387,6 +401,11 @@ interface AttemptOutcome {
 /**
  * Make the hidden English copy. One call on the witness model, one retry on the
  * metadata model; both must pass `witnessProblem` or the copy is refused.
+ *
+ * A first call that is merely SLOW gets one backup on the same model at another
+ * host, and the first ACCEPTED copy wins. A first call that FAILS goes straight
+ * to the metadata retry, as before: at most three requests, and the third only
+ * when a slow call and its backup both failed.
  *
  * Never throws except on an aborted `signal`. A transport failure or a non-stop
  * finish reads as `finish`; unusable JSON reads as `json`.
@@ -416,64 +435,91 @@ export async function makeWitness(
   const places = uniqueNames(input.places)
   const glossary = [...people, ...places]
   const count = deps.countTokens ?? defaultCountTokens
-  const models = [
-    deps.primaryModel ?? AI_MODELS.witnessCopy,
-    deps.retryModel ?? AI_MODELS.metadata,
-  ]
+  const primaryModel = deps.primaryModel ?? AI_MODELS.witnessCopy
+  const retryModel = deps.retryModel ?? AI_MODELS.metadata
 
   let attempts = 0
   let lastReason: WitnessProblemReason = 'finish'
 
-  for (const model of models) {
+  /** One request, read and judged. Rejects unless its copy is accepted, so a
+   *  bad answer can never win the race against a good one. */
+  const attempt = async (model: string, signal: AbortSignal | undefined, extra: Partial<WitnessCopyRequest>): Promise<AcceptedCopy> => {
     attempts++
-    const request = buildRequest(input, native, sendPlayer, model, people, places, count)
+    const request: WitnessCopyRequest = {
+      ...buildRequest(input, native, sendPlayer, model, people, places, count),
+      ...extra,
+      ...(signal ? { signal: input.signal ? AbortSignal.any([input.signal, signal]) : signal } : {}),
+    }
+    const refuse = (reason: WitnessProblemReason): never => {
+      lastReason = reason
+      throw new Error(`witness copy refused: ${reason}`)
+    }
 
-    let outcome: AttemptOutcome
+    let result: WitnessCopyCallResult
     try {
-      const result = deps.call ? await deps.call(request) : await callWitnessCopy(request)
-      if (input.signal?.aborted) throw abortError(input.signal, undefined)
+      result = deps.call ? await deps.call(request) : await callWitnessCopy(request)
+    } catch {
+      return refuse('finish')
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(result.content)
+    } catch {
+      return refuse('json')
+    }
+    if (!parsed || typeof parsed !== 'object') return refuse('json')
+    const fields = parsed as Record<string, unknown>
+    const english: WitnessCopyCandidate = {
+      player: sendPlayer
+        ? typeof fields.player === 'string' ? fields.player : ''
+        : returnedPlayer,
+      prose: typeof fields.prose === 'string' ? fields.prose : '',
+      finishReason: result.finishReason ?? undefined,
+      parsed: true,
+      playerCopied: sendPlayer,
+    }
+    const problem = witnessProblem(native, english, glossary)
+    if (problem) return refuse(problem)
+    return { player: sendPlayer ? english.player : returnedPlayer, prose: english.prose }
+  }
 
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(result.content)
-      } catch {
-        outcome = { problem: 'json', player: '', prose: '' }
-        lastReason = 'json'
-        continue
-      }
-      if (!parsed || typeof parsed !== 'object') {
-        outcome = { problem: 'json', player: '', prose: '' }
-        lastReason = 'json'
-        continue
-      }
-      const fields = parsed as Record<string, unknown>
-      const english: WitnessCopyCandidate = {
-        player: sendPlayer
-          ? typeof fields.player === 'string' ? fields.player : ''
-          : returnedPlayer,
-        prose: typeof fields.prose === 'string' ? fields.prose : '',
-        finishReason: result.finishReason ?? undefined,
-        parsed: true,
-        playerCopied: sendPlayer,
-      }
-      const problem = witnessProblem(native, english, glossary)
-      outcome = { problem, player: english.player, prose: english.prose }
+  let retried = false
+  let firstFailed = false
+  try {
+    const copy = await hedgedCall<AcceptedCopy>(
+      async (signal, index) => {
+        if (index === 0) {
+          try {
+            return await attempt(primaryModel, signal, { hostOrder: COPY_HOSTS })
+          } catch (error) {
+            firstFailed = true
+            throw error
+          }
+        }
+        if (input.signal?.aborted) throw abortError(input.signal, undefined)
+        // Sent because the first one failed: this IS the retry.
+        if (firstFailed) {
+          retried = true
+          return attempt(retryModel, signal, { traceRole: 'fallback' })
+        }
+        return attempt(primaryModel, signal, { traceRole: 'hedge', hostOrder: BACKUP_HOSTS })
+      },
+      { hedgeMs: deps.hedgeMs ?? env.WITNESS_COPY_HEDGE_MS },
+    )
+    if (input.signal?.aborted) throw abortError(input.signal, undefined)
+    return { ok: true, ...copy, attempts }
+  } catch (error) {
+    if (input.signal?.aborted) throw abortError(input.signal, error)
+  }
+
+  if (!retried) {
+    try {
+      const copy = await attempt(retryModel, undefined, { traceRole: 'fallback' })
+      if (input.signal?.aborted) throw abortError(input.signal, undefined)
+      return { ok: true, ...copy, attempts }
     } catch (error) {
       if (input.signal?.aborted) throw abortError(input.signal, error)
-      outcome = { problem: 'finish', player: '', prose: '' }
-      lastReason = 'finish'
-      continue
     }
-
-    if (outcome.problem === null) {
-      return {
-        ok: true,
-        player: sendPlayer ? outcome.player : returnedPlayer,
-        prose: outcome.prose,
-        attempts,
-      }
-    }
-    lastReason = outcome.problem
   }
 
   return { ok: false, reason: lastReason, attempts }

@@ -15,6 +15,8 @@ import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/pr
 import { join } from 'node:path'
 
 import { AI_MODELS } from '../src/ai'
+import { buildChatRequest } from '../src/ai/client'
+import { env } from '../src/config/env'
 import { witnessOf } from '../src/utils/witness'
 import {
   makeWitness,
@@ -60,7 +62,8 @@ const json = (player: string, prose: string) => JSON.stringify({ player, prose }
 function captureCall(content: string, finishReason: string | null = 'stop') {
   const requests: WitnessCopyRequest[] = []
   const call = async (request: WitnessCopyRequest) => {
-    requests.push(JSON.parse(JSON.stringify(request)) as WitnessCopyRequest)
+    // The signal and the hosts are transport, not part of what the model reads.
+    requests.push(JSON.parse(JSON.stringify({ ...request, signal: undefined, hostOrder: undefined })) as WitnessCopyRequest)
     return { content, finishReason }
   }
   return { requests, call }
@@ -368,6 +371,95 @@ await check('never throws except on an aborted signal', async () => {
   )
 })
 
+// ── B5. the backup for a slow copy ───────────────────────────────────────────
+const later = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const timer = setTimeout(resolve, ms)
+  signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('cancelled')) })
+})
+const GOOD = { content: json(GOOD_PLAYER, GOOD_PROSE), finishReason: 'stop' }
+
+await check('backup: a slow copy gets one backup on the same model at another host, and is cancelled', async () => {
+  const requests: WitnessCopyRequest[] = []
+  const result = await makeWitness(BASE, {
+    primaryModel: 'p', retryModel: 'r', hedgeMs: 30,
+    call: async (request) => {
+      requests.push(request)
+      if (requests.length === 1) await later(5_000, request.signal)
+      return GOOD
+    },
+  })
+  assert.deepEqual([result.ok, result.attempts], [true, 2])
+  assert.deepEqual(requests.map((r) => [r.model, r.traceRole]), [['p', undefined], ['p', 'hedge']])
+  assert.ok(requests[0].hostOrder?.length && requests[1].hostOrder?.length, 'both name their hosts')
+  assert.notEqual(requests[0].hostOrder?.[0], requests[1].hostOrder?.[0], 'the backup starts at another host')
+  assert.equal(requests[0].signal?.aborted, true, 'the slow request is cancelled')
+  assert.equal(requests[1].messages[1].content, requests[0].messages[1].content, 'the backup sends the same data')
+})
+
+await check('backup: a fast copy sends no backup, and a failed one goes to the metadata model', async () => {
+  const models: string[] = []
+  await makeWitness(BASE, { primaryModel: 'p', retryModel: 'r', hedgeMs: 1_000, call: async (r) => { models.push(r.model); return GOOD } })
+  assert.deepEqual(models, ['p'])
+  models.length = 0
+  const retried = await makeWitness(BASE, {
+    primaryModel: 'p', retryModel: 'r', hedgeMs: 1_000,
+    call: async (r) => { models.push(r.model); if (models.length === 1) throw new Error('down'); return GOOD },
+  })
+  assert.deepEqual([models, retried.ok], [['p', 'r'], true])
+})
+
+await check('backup: a bad backup never beats a good slow copy', async () => {
+  let calls = 0
+  const result = await makeWitness(BASE, {
+    primaryModel: 'p', retryModel: 'r', hedgeMs: 20,
+    call: async (r) => {
+      if (++calls === 1) { await later(120, r.signal); return GOOD }
+      return { content: json('', ''), finishReason: 'stop' }
+    },
+  })
+  assert.deepEqual([result.ok && result.prose, calls], [GOOD_PROSE, 2])
+})
+
+await check('backup: when the slow copy and its backup both fail, the metadata retry still runs', async () => {
+  const models: string[] = []
+  const result = await makeWitness(BASE, {
+    primaryModel: 'p', retryModel: 'r', hedgeMs: 20,
+    call: async (r) => {
+      models.push(r.model)
+      if (r.model === 'r') return GOOD
+      await later(60, r.signal)
+      throw new Error('down')
+    },
+  })
+  assert.deepEqual([models, result.ok, result.attempts], [['p', 'p', 'r'], true, 3])
+})
+
+await check('backup: the player cancelling a slow copy sends nothing more', async () => {
+  const controller = new AbortController()
+  const reason = new Error('turn cancelled')
+  let calls = 0
+  setTimeout(() => controller.abort(reason), 20)
+  await assert.rejects(
+    makeWitness({ ...BASE, signal: controller.signal }, {
+      primaryModel: 'p', retryModel: 'r', hedgeMs: 500,
+      call: async (r) => { calls++; await later(5_000, r.signal); return GOOD },
+    }),
+    (error) => error === reason,
+  )
+  assert.equal(calls, 1)
+})
+
+await check('backup: on by default, and its hosts reach the provider body', () => {
+  assert.equal(env.WITNESS_COPY_HEDGE_MS, 1200)
+  const body = (hostOrder?: string[]) => buildChatRequest({
+    model: 'deepseek/deepseek-v4.1-flash-1017', messages: [], responseSchema: {}, ...(hostOrder ? { hostOrder } : {}),
+  }).params.provider
+  assert.deepEqual(body(['A', 'B']).order, ['A', 'B'])
+  assert.equal(body(['A', 'B']).allow_fallbacks, true)
+  assert.equal(body().order, undefined)
+  assert.equal(body().sort, 'throughput')
+})
+
 if (fail > 0) {
   console.log(`\nwitness copy audit: ${pass} passed, ${fail} failed`)
   process.exit(1)
@@ -514,12 +606,32 @@ async function runBites() {
     {
       name: 'retry: no second attempt',
       check: 'retry: one retry on the metadata model; both bad is ok:false',
-      edits: [[copy, "    deps.retryModel ?? AI_MODELS.metadata,\n  ]", '  ]']],
+      edits: [[copy, 'const retryModel = deps.retryModel ?? AI_MODELS.metadata', 'const retryModel = primaryModel']],
     },
     {
       name: 'abort: an aborted signal is swallowed',
       check: 'never throws except on an aborted signal',
-      edits: [[copy, "      if (input.signal?.aborted) throw abortError(input.signal, error)", '      if (false) throw abortError(input.signal, error)']],
+      edits: [[copy, 'if (input.signal?.aborted) throw abortError(input.signal, error)', 'if (false) throw abortError(input.signal, error)']],
+    },
+    {
+      name: 'backup: races on the same host',
+      check: 'backup: a slow copy gets one backup on the same model at another host, and is cancelled',
+      edits: [[copy, 'hostOrder: BACKUP_HOSTS', 'hostOrder: COPY_HOSTS']],
+    },
+    {
+      name: 'backup: never sent',
+      check: 'backup: a slow copy gets one backup on the same model at another host, and is cancelled',
+      edits: [[copy, '{ hedgeMs: deps.hedgeMs ?? env.WITNESS_COPY_HEDGE_MS }', '{ hedgeMs: 0 }']],
+    },
+    {
+      name: 'backup: a bad copy wins the race',
+      check: 'backup: a bad backup never beats a good slow copy',
+      edits: [[copy, '    if (problem) return refuse(problem)', '']],
+    },
+    {
+      name: 'backup: the hosts never reach the request',
+      check: 'backup: on by default, and its hosts reach the provider body',
+      edits: [['src/ai/client.ts', 'const order = rules?.order ?? hostOrder', 'const order = rules?.order']],
     },
   ]
 

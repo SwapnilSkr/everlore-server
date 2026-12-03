@@ -360,6 +360,24 @@ export async function cachedAuthoredText(entry: ReplyLanguageEntry, text: string
   return found.get(keys[0])
 }
 
+/**
+ * The stored rendering of one text that was authored in ENGLISH, or `undefined`:
+ * the opening a world's page shows is the one its story should start with, and
+ * the authored text is then the English side. A text in any other language has
+ * no English side here, so its row is never returned. Never throws.
+ */
+export async function cachedEnglishAuthoredText(entry: ReplyLanguageEntry, text: string): Promise<string | undefined> {
+  try {
+    const [key] = await authoredKeys(entry, [{ text }])
+    const row = await mongoColl.worldDerivations().findOne({ _id: key })
+    const value = row?.value as AuthoredTranslation | undefined
+    return value?.written_in === 'en' && typeof value.text === 'string' && value.text.trim() ? value.text : undefined
+  } catch (err) {
+    log.warn('group_authored_language.read_failed', { count: 1, error: (err as Error).message })
+    return undefined
+  }
+}
+
 /** What a payload already read from the cache this request, so a description,
  *  a role or a status shared by several cards is one lookup, not several. */
 export interface AuthoredLanguageWarm {

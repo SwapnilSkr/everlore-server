@@ -114,6 +114,7 @@ function providerPrefsFor(
   narration: boolean,
   prose: boolean,
   structuredHostShift = 0,
+  hostOrder?: readonly string[],
 ): Record<string, unknown> {
   if (isOpenAIModel(model)) {
     // No sort or p90 hint: the order is the choice. A one-host model's hedge
@@ -131,7 +132,7 @@ function providerPrefsFor(
   }
   const p90 = env.OPENROUTER_PREFERRED_P90_LATENCY_SECONDS
   const rules = prose ? NARRATION_HOST_RULES[model] : undefined
-  const order = rules?.order
+  const order = rules?.order ?? hostOrder
   return {
     provider: {
       // An explicit order must take precedence over automatic sorting.
@@ -187,6 +188,10 @@ interface LLMRequest {
   /** Starts a structured gpt host order one host later. Set only by the
    * hedge contender, so it never reaches a provider body, trace or cache key. */
   structuredHostShift?: number
+  /** Hosts to try first, best first; any other host stays a fallback. A caller's
+   * own backup request uses it so it does not race its primary on the same
+   * busy host. Ignored for gpt models, whose hosts are fixed. */
+  hostOrder?: readonly string[]
   /** Opt-in internal JSON streaming; zero keeps the non-streamed transport. */
   firstTokenHedge?: LLMFirstTokenHedge
 }
@@ -274,6 +279,7 @@ function routingParamsFor(req: LLMRequest, model: string, stream: boolean): Reco
       stream && prose,
       prose,
       req.structuredHostShift ?? 0,
+      req.hostOrder,
     ),
     // Hybrid narrators must emit words immediately, including hedge/fallback attempts.
     // A structured request only reaches hosts that take every parameter, and no

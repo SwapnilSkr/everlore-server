@@ -130,6 +130,11 @@ const optionalEnvVars = {
   // models answered in p90 ~0.7 s on the 2026-11-29 test (gpt-4o-mini's prod
   // p99 had been 3.0 s, a stuck answer 10.7 s). 0 turns it off.
   DEATHS_HEDGE_MS: '1500',
+  // A hidden English copy still unanswered after this many ms gets one backup
+  // request on another host; the first accepted copy wins. Every check after a
+  // non-English reply, buttons included, waits for it. Prod 2026-11-26: p50 1.8 s,
+  // p90 4.7 s. 0 turns it off.
+  WITNESS_COPY_HEDGE_MS: '1200',
   /** Cache of same-turn router answers, keyed by save and exact text, so a tap
    *  on a prepared button or a drafted line routes without a model call. */
   NSFW_INTENT_CACHE: 'on',
@@ -239,6 +244,7 @@ export interface Env {
   NSFW_SAME_TURN_ROUTER_NON_EN_WAIT_MS: number
   NSFW_SAME_TURN_ROUTER_HEDGE_MS: number
   DEATHS_HEDGE_MS: number
+  WITNESS_COPY_HEDGE_MS: number
   NSFW_INTENT_CACHE: 'on' | 'off'
   ADMIN_USERNAME: string
   ADMIN_PASSWORD: string
@@ -322,6 +328,10 @@ function loadEnv(): Env {
   const deathsHedgeMs = Number.isSafeInteger(configuredDeathsHedge) && configuredDeathsHedge >= 0
     ? configuredDeathsHedge
     : Number(optionalEnvVars.DEATHS_HEDGE_MS)
+  const configuredWitnessHedge = Number(process.env.WITNESS_COPY_HEDGE_MS || optionalEnvVars.WITNESS_COPY_HEDGE_MS)
+  const witnessCopyHedgeMs = Number.isSafeInteger(configuredWitnessHedge) && configuredWitnessHedge >= 0
+    ? configuredWitnessHedge
+    : Number(optionalEnvVars.WITNESS_COPY_HEDGE_MS)
 
   const intentCache = process.env.NSFW_INTENT_CACHE || optionalEnvVars.NSFW_INTENT_CACHE
   if (intentCache !== 'on' && intentCache !== 'off') throw new Error('Invalid NSFW_INTENT_CACHE')
@@ -436,6 +446,7 @@ function loadEnv(): Env {
     NSFW_SAME_TURN_ROUTER_NON_EN_WAIT_MS: routerNonEnWaitMs,
     NSFW_SAME_TURN_ROUTER_HEDGE_MS: routerHedgeMs,
     DEATHS_HEDGE_MS: deathsHedgeMs,
+    WITNESS_COPY_HEDGE_MS: witnessCopyHedgeMs,
     NSFW_INTENT_CACHE: intentCache,
     ADMIN_USERNAME: process.env.ADMIN_USERNAME || optionalEnvVars.ADMIN_USERNAME,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || optionalEnvVars.ADMIN_PASSWORD,

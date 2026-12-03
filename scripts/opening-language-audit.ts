@@ -343,6 +343,8 @@ const openingEventFields = service?.openingEventFields as typeof import('../src/
 const settingsOpeningFields = service?.settingsOpeningFields as typeof import('../src/services/opening-language.service').settingsOpeningFields
 const openingGlossary = service?.openingGlossary as typeof import('../src/services/opening-language.service').openingGlossary
 const { witnessOf } = await import('../src/utils/witness')
+const { derivationKey } = await import('../src/services/world-derivations.service')
+const { cacheInput } = await import('../src/services/group-chat/authored-language')
 const { openingSceneCanon } = await import('../src/utils/prompt-builder')
 const { effectiveReplyLanguage } = await import('../src/utils/reply-language')
 const { detectSpokenLines } = await import('../src/services/media/detection')
@@ -564,6 +566,33 @@ await check('B cache: a changed language is a different key', async () => {
   const spanish = await openingInLanguage({ entry: ES, opening: EN_OPENING, people: ['Mara'] }, { call: scriptedCall, countTokens: (t) => Math.ceil(t.length / 4) })
   assert.equal(callsOf('opening_language').length, 2)
   assert.equal(spanish.status, 'translated')
+})
+
+/** What publishing a world stores for its page's opening. */
+const storePageOpening = (text: string, writtenIn = 'en') => coll('world_derivations').rows.push({
+  _id: derivationKey('group_authored_language', cacheInput(PT, EN_OPENING)), kind: 'group_authored_language',
+  value: { written_in: writtenIn, text }, created_at: new Date(),
+})
+
+await check('B page: a story starts with the opening its page shows, with no model call', async () => {
+  resetWorld()
+  scriptOpening('en', 'never asked')
+  // The page rightly translated a title a live check would call a lost name.
+  const page = PT_OPENING.replaceAll('Mara', 'a Sra. Mara')
+  storePageOpening(page)
+  assert.deepEqual(await translate(EN_OPENING, ['Mara', 'Counting']), { shown: page, english: EN_OPENING, status: 'translated' })
+  assert.equal(calls.length, 0)
+  assert.equal(coll('world_derivations').rows.length, 1, 'no second copy is stored')
+})
+
+await check('B page: a page text that is not from English, or lost its formatting, is not used', async () => {
+  for (const [text, writtenIn] of [[PT_OPENING, 'other'], [PT_OPENING, 'target'], [PT_OPENING.replaceAll('*', ''), 'en']] as const) {
+    resetWorld()
+    scriptOpening('en')
+    storePageOpening(text, writtenIn)
+    await translate()
+    assert.equal(callsOf('opening_language').length, 1, `${writtenIn} must be translated live`)
+  }
 })
 
 await check('B a refused translation is not cached; the next save retries', async () => {
@@ -1269,6 +1298,16 @@ async function runBites() {
   const schema = 'src/services/telemetry/schema.ts'
 
   const mutations: Mutation[] = [
+    {
+      name: "a story never reads its page's opening",
+      check: 'B page: a story starts with the opening its page shows, with no model call',
+      edits: [[svc, '  if (page && !witnessProblem(', '  if (false && !witnessProblem(']],
+    },
+    {
+      name: 'a page text from any language counts as English',
+      check: 'B page: a page text that is not from English, or lost its formatting, is not used',
+      edits: [['src/services/group-chat/authored-language.ts', "return value?.written_in === 'en' && typeof value.text", "return value && typeof value.text"]],
+    },
     {
       name: '1 the shown text is the English one',
       check: 'C create, en source: the player reads Portuguese, the engine reads English',
