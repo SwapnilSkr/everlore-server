@@ -18,7 +18,7 @@
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { isReplyLanguageSetting } from '../src/utils/reply-language'
+import { isReplyLanguageSetting, suggestedAppLanguage } from '../src/utils/reply-language'
 import { UpdatePreferencesBody } from '../src/schemas/user.schema'
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -101,6 +101,15 @@ const serializeCheck: SourceCheck = (source) => {
   )
 }
 
+// The connection's country only: `country_hint` is the phone's own locale, and
+// an English phone in Spain would hide the question from its player.
+const suggestionCheck: SourceCheck = (source) => {
+  assert.ok(
+    section(source, 'serializeUser(user: UserDoc)').includes('suggested_app_language: suggestedAppLanguage(user.country)'),
+    'serializeUser does not suggest an app language from where the player connects',
+  )
+}
+
 // ── (a) what the Story language setting accepts ──────────────────────────────
 check('(a) reply_language accepts English and offered codes only', () => {
   const enabled = ['pt', 'es']
@@ -131,6 +140,16 @@ check('(c) the account admits and validates reply_language', () => {
   preferenceValidationCheck(auth)
 })
 check('(c) the account sends reply_languages', () => serializeCheck(auth))
+check('(c) the account suggests an app language from the connection', () => {
+  suggestionCheck(auth)
+  for (const [country, code] of [['ES', 'es'], ['MX', 'es'], ['CL', 'es'], ['BR', 'pt'], ['PT', 'pt']]) {
+    assert.equal(suggestedAppLanguage(country, ['pt', 'es']), code, `${country} must suggest ${code}`)
+  }
+  for (const country of ['US', 'GB', 'IN', 'FR', '', '??', 'ESP', null, undefined]) {
+    assert.equal(suggestedAppLanguage(country, ['pt', 'es']), null, `${country} must suggest nothing`)
+  }
+  assert.equal(suggestedAppLanguage('ES', []), null, 'a language that is off must not be suggested')
+})
 
 // ── bites: each mutation must be caught by its own check ────────────────────
 function bite(name: string, mutated: string, mutant: SourceCheck) {
@@ -167,6 +186,12 @@ if (process.argv.includes('--bites')) {
     'updatePreferences without the validation',
     auth.replace('isReplyLanguageSetting(body.reply_language)', 'true'),
     preferenceValidationCheck,
+  )
+  // The suggestion read from the phone's own locale.
+  bite(
+    'an app language suggested from the phone locale',
+    auth.replace('suggestedAppLanguage(user.country)', 'suggestedAppLanguage(user.country_hint?.code)'),
+    suggestionCheck,
   )
 }
 

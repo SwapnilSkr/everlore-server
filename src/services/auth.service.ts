@@ -7,7 +7,7 @@ import { idString, parseObjectId } from '../utils/mongo-id'
 import { phoneVerifyError, sendPhoneOtp, verifyPhoneOtp } from '../providers/auth.provider'
 import { verifyFirebaseIdToken } from '../providers/firebase-auth.provider'
 import { canForge } from '../utils/can-forge'
-import { isReplyLanguageSetting, replyLanguageOptions } from '../utils/reply-language'
+import { isReplyLanguageSetting, replyLanguageOptions, suggestedAppLanguage } from '../utils/reply-language'
 import { reviewerReason } from './reviewer-accounts'
 import { guestService, usernameFromSeed } from './guest.service'
 
@@ -77,6 +77,8 @@ export const authService = {
       preferences: user.preferences,
       // The app's Story language row: empty hides it, otherwise English first.
       reply_languages: replyLanguageOptions(),
+      // Non-null: worth telling this player once that the app comes in more languages.
+      suggested_app_language: suggestedAppLanguage(user.country),
       token_balance: user.token_balance,
     }
   },

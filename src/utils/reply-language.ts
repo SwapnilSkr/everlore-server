@@ -155,6 +155,21 @@ export function replyLanguageWriteStyle(name: string): Pick<ReplyLanguageEntry, 
   return REGISTRY.find((entry) => entry.name === name) ?? {}
 }
 
+/**
+ * The enabled language most people speak where the player connects from, or
+ * null. It only decides whether the app shows its one neutral note listing every
+ * language (an English phone in Spain says nothing about Spanish); it never sets
+ * a language and is never shown to the player.
+ */
+export function suggestedAppLanguage(
+  country: string | null | undefined,
+  enabledCodes: readonly string[] = env.REPLY_LANGUAGES || [],
+): string | null {
+  if (!country || !/^[A-Za-z]{2}$/.test(country)) return null
+  const spoken = new Intl.Locale(`und-${country}`).maximize().language
+  return effectiveReplyLanguage(spoken, enabledCodes)?.code ?? null
+}
+
 /** Story language row: empty hides it, otherwise English comes first. */
 export function replyLanguageOptions(
   enabledCodes: readonly string[] = env.REPLY_LANGUAGES || [],

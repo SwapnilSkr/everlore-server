@@ -169,6 +169,14 @@ export const EVENT_SCHEMA: Record<string, { props: Record<string, PropDef> }> = 
       code: { rule: { kind: 'slug' }, required: true },
     },
   },
+  // The one-time note that the app comes in other languages; `code` is what it is in after.
+  app_language_offer_shown: { props: {} },
+  app_language_offer_answered: {
+    props: {
+      answer: { rule: oneOf('yes', 'no'), required: true },
+      code: { rule: { kind: 'slug' }, required: true },
+    },
+  },
   chronicle_tab: {
     props: { tab: { rule: oneOf('recap', 'timeline', 'memories', 'calendar', 'places', 'bonds', 'threads'), required: true } },
   },

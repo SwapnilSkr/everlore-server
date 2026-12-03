@@ -156,7 +156,7 @@ try {
   assert.deepEqual(first.user, {
     id: '64b7f0c2a1b2c3d4e5f60718', email: 'player@example.com', phone: null,
     username: stored!.username, tier: 'free', guest: false, can_forge: false,
-    preferences: stored!.preferences, reply_languages: [], token_balance: 15000,
+    preferences: stored!.preferences, reply_languages: [], suggested_app_language: null, token_balance: 15000,
   })
   const second = await authController.google({ body: { id_token: 'firebase-audit-token' }, jwt })
   assert.equal(Object.hasOwn(second, 'new_account'), false, 'second Google sign-in: new_account omitted')
