@@ -24,6 +24,7 @@ import {
   cacheInput,
   memberGender,
   newAuthoredWarm,
+  openingLineItems,
   primeAuthoredWarm,
   runAuthoredBackground,
   translateAuthoredItems,
@@ -162,6 +163,8 @@ export function worldDisplayTexts(
 
 /** The world page's own texts: small, so chunks carry several of them. */
 export const WORLD_TEXT_DEPS = { chunkSize: 4, maxTokens: 6000, budgetMs: 60_000, splitOnFailure: true } as const
+/** A group's opening is one short conversation: its lines are translated together. */
+export const WORLD_OPENING_DEPS = { chunkSize: 8, maxTokens: 6000, budgetMs: 60_000, splitOnFailure: true } as const
 /** A world's lore is one long text: alone it gets the largest cap and budget. */
 export const WORLD_LORE_DEPS = { chunkSize: 1, maxTokens: 8000, budgetMs: 90_000, splitOnFailure: false } as const
 
@@ -352,8 +355,8 @@ interface WorldTranslateDeps extends AuthoredLanguageDeps {
 
 /**
  * Fill every text a world shows in one language: the page's texts, its lore,
- * its member roles (each in its own member's gender), then the search document
- * Explore reads. Cached texts cost nothing, so a re-run only backfills the
+ * its member roles (each in its own member's gender), a group's opening lines,
+ * then the search document Explore reads. Cached texts cost nothing, so a re-run only backfills the
  * search store. Never awaited by a request.
  */
 export async function translateWorld(
@@ -375,6 +378,12 @@ export async function translateWorld(
   // gender, so a woman's role is rendered in her own form.
   const roles = worldRoleItems(template)
   if (roles.length) await translateItems({ entry, items: roles }, { ...WORLD_TEXT_DEPS, ...modelDeps })
+  // A group's first messages are read by create from this same cache: filled
+  // here, a player who writes in this language never waits for them.
+  if (template.kind === 'group' && template.opening_lines?.length) {
+    const opening = openingLineItems(template.opening_lines, template.seed_cast ?? [])
+    await translateItems({ entry, ...opening }, { ...WORLD_OPENING_DEPS, ...modelDeps })
+  }
   await storeWorldSearchText(template, entry, shown)
 }
 

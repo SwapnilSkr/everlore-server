@@ -124,6 +124,30 @@ function itemKey(item: AuthoredItem): string {
  *  member who speaks it. */
 export const authoredItemKey = itemKey
 
+/**
+ * A group's opening lines as items, and the names they must keep. A line a
+ * member speaks carries that member's authored gender (§8): the same English
+ * line spoken by a woman and by a man is two items, two keys and two
+ * renderings. A line by nobody in the cast carries no gender.
+ *
+ * Create, reset and a language change build their items here, and so does the
+ * fill that runs on publish: a key built any other way is never read.
+ */
+export function openingLineItems(
+  lines: ReadonlyArray<{ name: string; text: string }>,
+  members: ReadonlyArray<{ name: string; gender?: string; group?: { gender?: string } }>,
+): { items: AuthoredItem[]; people: string[] } {
+  const plain = (name: string) => name.trim().toLowerCase()
+  const speakers = lines.map((line) => members.find((member) => plain(member.name) === plain(line.name)))
+  return {
+    items: lines.map((line, index) => {
+      const gender = memberGender(speakers[index])
+      return gender ? { text: line.text, gender } : { text: line.text }
+    }),
+    people: lines.map((line, index) => speakers[index]?.name ?? line.name),
+  }
+}
+
 const AUTHORED_LANGUAGE_PROMPT =
   'You render authored text from an online group chat in one language. You are given a JSON array of texts and the language they must be shown in. Reply with ONLY strict JSON: {"items": [{"written_in": "en" | "target" | "other", "text": "<that text, in the requested language>"}]} with one item per text, the same length and the same order.'
 const AUTHORED_LANGUAGE_RULES = [

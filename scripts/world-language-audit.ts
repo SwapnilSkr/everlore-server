@@ -400,6 +400,7 @@ const controllerCheck = (source: string) => {
   const publish = section(source, 'publish: async (', 'listMine: async')
   assert.ok(publish.includes('warmWorldLanguage('), 'publish warms no translation')
   assert.equal(publish.includes('await warmWorldLanguage('), false, 'publish must not await the warm')
+  assert.equal(publish.includes("kind"), false, 'publish skips a kind of world: a group keeps its first messages in English')
 }
 
 check('(h) the controller reads the header, keeps the authoring read first and warms unawaited', () => {
@@ -727,6 +728,32 @@ check('(w) translateWorld sends the roles as their own call, with each stored me
   calls.length = 0
   await translateWorld(world({ id: '000000000000000000000043', title: 'A', description: 'B' }), entry('pt'), { translate })
   assert.equal(calls.length, 2, 'a solo world has no role pass')
+})
+
+/** The items a group's chat looks its opening up by, against the ones the fill stores. */
+const groupOpeningFill = async (service: Pick<ServiceModule, 'translateWorld'>) => {
+  const cast = [
+    { name: 'Mara Vell', role: 'Innkeeper', group: { gender: 'female' } },
+    { name: 'Ivo Brand', role: 'Bard', group: { gender: 'male' } },
+  ]
+  // The same words from a woman and a man are two renderings; a template may
+  // spell a name in another case, and the chat shows the cast's own spelling.
+  const lines = [{ name: 'mara vell ', text: 'I am tired.' }, { name: 'Ivo Brand', text: 'I am tired.' }]
+  const asked: Array<Parameters<typeof translateAuthoredItems>[0]> = []
+  const translate: typeof translateAuthoredItems = async (request) => { asked.push(request); return new Map() }
+  const stored = { kind: 'group', title: 'The Inn', seed_cast: cast, opening_lines: lines } as unknown as Partial<WorldTemplateDoc>
+  await service.translateWorld(stored, entry('pt'), { translate })
+  assert.equal(asked.length, 4, 'page texts, lore, roles, then the opening: one call each')
+  assert.deepEqual(asked[3].items, [{ text: 'I am tired.', gender: 'female' }, { text: 'I am tired.', gender: 'male' }], 'each line carries its speaker\'s gender')
+  assert.deepEqual(asked[3].people, ['Mara Vell', 'Ivo Brand'], 'the names to keep are the cast\'s own')
+}
+
+check('(w2) a group\'s opening lines are filled under the keys its chat reads', async () => {
+  await groupOpeningFill({ translateWorld })
+  const chat = readFileSync(`${root}/src/services/group-chat/instance.ts`, 'utf8')
+  assert.ok(section(chat, 'export async function groupOpeningShown(', 'export async function seedGroupOpening(').includes('openingLineItems(authored, members)'), 'the chat builds its opening keys its own way')
+  const fill = readFileSync(`${root}/scripts/fill-world-language.ts`, 'utf8')
+  assert.ok(fill.includes('opening_lines: 1'), 'the fill does not read the opening lines')
 })
 
 // ── (x) a list of rows that carry a template summary ───────────────────────
@@ -1241,6 +1268,14 @@ async function runBites(): Promise<void> {
   bite('the chat title', throwsLike(() => titleWiring({ ...titleSources, chats: raw(titleSources.chats, 'localizeWorldTitles(stored', 'the chat title') })))
   bite('the starter cards', throwsLike(() => titleWiring({ ...titleSources, routes: raw(titleSources.routes, 'await localizeWorldTemplates(templates.map(', 'the starter cards') })))
   bite('the draft language', throwsLike(() => draftWiring(autofillSource, replaceOnce(groupDraftSource, 'personDraftPrompt(form.adult), ...draftLanguageRule(form.language)', 'personDraftPrompt(form.adult)', 'the draft language'), controller)))
+
+  // A group's opening never filled, and a publish that skips groups.
+  const noOpening = replaceOnce(service, "if (template.kind === 'group' && template.opening_lines?.length) {", 'if (false as boolean) {', 'the group opening fill')
+  const unfilled = await mutatedService(noOpening)
+  bite('the group opening fill', await groupOpeningFill(unfilled).then(() => false, () => true))
+  const ungendered = await mutatedService(replaceOnce(service, 'openingLineItems(template.opening_lines, template.seed_cast ?? [])', 'openingLineItems(template.opening_lines, [])', 'the speaker genders'))
+  bite('the opening speaker genders', await groupOpeningFill(ungendered).then(() => false, () => true))
+  bite('a publish that skips groups', throwsLike(() => controllerCheck(replaceOnce(controller, "if (stored && stored.visibility !== 'private')", "if (stored && stored.kind !== 'group' && stored.visibility !== 'private')", 'the group publish'))))
 
   // The language guard removed: an English save reads the cache on every load.
   const noEntityGuard = replaceOnce(playWsSource, 'const entityNames = soloEntry && instanceId', 'const entityNames = instanceId', 'the entity names guard')

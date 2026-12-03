@@ -15,7 +15,7 @@ import { effectiveGroupReplyLanguage, type ReplyLanguageEntry } from '../../util
 import type { GroupWitness } from '../../utils/witness'
 import {
   authoredItemKey,
-  memberGender,
+  openingLineItems,
   runAuthoredBackground,
   translateAuthoredItems,
   translateGroupAuthored,
@@ -65,14 +65,7 @@ export async function groupOpeningShown(
   entry: ReplyLanguageEntry | null | undefined,
 ): Promise<GroupOpeningShown> {
   if (!entry) return { authored, shown: authored, witnessFields: {} }
-  const people = authored.map(line => line.name)
-  // A line a member speaks carries that member's authored gender (§8): the same
-  // English line spoken by a woman and by a man is two items, two keys and two
-  // renderings. A line by nobody in the cast carries no gender, exactly as before.
-  const items = authored.map(line => {
-    const gender = memberGender(members.find(member => member.name === line.name))
-    return gender ? { text: line.text, gender } : { text: line.text }
-  })
+  const { items, people } = openingLineItems(authored, members)
   const translated = await translateAuthoredItems({ entry, items, people })
   const shown = authored.map((line, index) => ({ ...line, text: translated.get(authoredItemKey(items[index])) ?? line.text }))
   if (shown.every((line, index) => line.text === authored[index].text)) {

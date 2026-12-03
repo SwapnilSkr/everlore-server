@@ -11,7 +11,7 @@
  * never calls a model and never writes (not even an index). It also counts the
  * group members with no stored gender: their roles would be rendered in the
  * default form, so give them one before a `--write`. `--write` translates one world at a
- * time (page texts, then lore, then the Explore search row), and refuses
+ * time (page texts, lore, roles, a group's opening, then the Explore search row), and refuses
  * (exit 2) when a run would exceed `--max-texts N` (default 4000) distinct
  * texts × languages, lore included. Cached texts cost nothing, so a re-run
  * only backfills the search store.
@@ -26,6 +26,7 @@
  */
 import { connectMongo, mongoColl } from '../src/config/mongo'
 import { enabledReplyLanguages } from '../src/utils/reply-language'
+import { openingLineItems, authoredItemKey } from '../src/services/group-chat/authored-language'
 import { translateWorld, worldDisplayTexts, worldLongTexts, worldRoleItems } from '../src/services/world-language.service'
 import { discoveryReviewFilter } from '../src/utils/world-review'
 import type { WorldTemplateDoc } from '../src/models/world-template.model'
@@ -114,6 +115,14 @@ function distinctRoleTexts(templates: Partial<WorldTemplateDoc>[]): string[] {
   return texts
 }
 
+/** The distinct lines every group opens with, each with its speaker's gender. */
+function distinctOpeningTexts(templates: Partial<WorldTemplateDoc>[]): string[] {
+  const items = templates.flatMap((template) => template.kind === 'group'
+    ? openingLineItems(template.opening_lines ?? [], template.seed_cast ?? []).items
+    : [])
+  return [...new Map(items.map((item) => [authoredItemKey(item), item.text])).values()]
+}
+
 async function main() {
   const options = parseOptions(Bun.argv.slice(2))
   if (options.help) {
@@ -140,24 +149,27 @@ async function main() {
     // A player's private world is shown to nobody else, and its owner reads
     // their own words: it never goes to a translator here.
     { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' }, ...discoveryReviewFilter() },
-    { projection: { title: 1, description: 1, global_lore: 1, scene_tags: 1, opening_line: 1, base_stats_template: 1, kind: 1, seed_cast: 1 } },
+    { projection: { title: 1, description: 1, global_lore: 1, scene_tags: 1, opening_line: 1, base_stats_template: 1, kind: 1, seed_cast: 1, opening_lines: 1 } },
   )
   if (options.limitTemplates) cursor.limit(options.limitTemplates)
   const templates = await cursor.toArray()
   const texts = distinctTexts(templates)
   const loreTexts = distinctLongTexts(templates)
   const roleTexts = distinctRoleTexts(templates)
+  const openingTexts = distinctOpeningTexts(templates)
+  const openingChars = openingTexts.reduce((sum, text) => sum + text.length, 0)
   const chars = texts.reduce((sum, text) => sum + text.length, 0)
   const loreChars = loreTexts.reduce((sum, text) => sum + text.length, 0)
   const roleChars = roleTexts.reduce((sum, text) => sum + text.length, 0)
-  const perLanguageUsd = (chars + loreChars + roleChars) * USD_PER_CHAR_LANGUAGE
-  const allTexts = texts.length + loreTexts.length + roleTexts.length
-  const allChars = chars + loreChars + roleChars
+  const allChars = chars + loreChars + roleChars + openingChars
+  const perLanguageUsd = allChars * USD_PER_CHAR_LANGUAGE
+  const allTexts = texts.length + loreTexts.length + roleTexts.length + openingTexts.length
 
   console.log(`Listed worlds: ${templates.length}`)
   console.log(`Distinct texts: ${texts.length} (${chars} characters)`)
   console.log(`Long texts (lore, openings): ${loreTexts.length} (${loreChars} characters)`)
   console.log(`Roles: ${roleTexts.length} (${roleChars} characters)`)
+  console.log(`Group opening lines: ${openingTexts.length} (${openingChars} characters)`)
   const roleItems = templates.flatMap((template) => worldRoleItems(template))
   console.log(`Group members' roles with a known gender: ${roleItems.filter((item) => item.gender).length} of ${roleItems.length}`)
   for (const entry of languages) {
