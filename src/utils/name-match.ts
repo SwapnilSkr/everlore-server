@@ -24,6 +24,30 @@ export function escapeRegExp(value: string): string {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** Each base letter → every Latin letter that is it plus a mark (a → àáâãäå…), both cases. */
+const ACCENTED_BY_BASE = (() => {
+  const byBase = new Map<string, string>()
+  for (let code = 0xc0; code <= 0x24f; code++) {
+    const letter = String.fromCharCode(code)
+    const base = letter.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase()
+    if (base === letter.toLowerCase() || base.length !== 1) continue
+    byBase.set(base, (byBase.get(base) ?? '') + letter)
+  }
+  return byBase
+})()
+
+/**
+ * A literal search term as a RegExp source that ignores accents: "cafe" finds
+ * "café" and "CAFÉ" finds "cafe", since few people type accents on a phone. The
+ * letters are written out (no `\u` escapes), so the source also runs in Mongo.
+ */
+export function accentBlindPattern(term: string): string {
+  return [...term.normalize('NFD').replace(/\p{M}+/gu, '')].map((char) => {
+    const accented = ACCENTED_BY_BASE.get(char.toLowerCase())
+    return accented ? `[${char.toLowerCase()}${char.toUpperCase()}${accented}]` : escapeRegExp(char)
+  }).join('')
+}
+
 /**
  * A RegExp that matches `name` as a whole word, whatever its accents.
  * The `u` flag is mandatory — without it `\p{L}` is not a property escape.

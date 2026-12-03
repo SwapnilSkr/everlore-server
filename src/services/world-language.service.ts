@@ -34,7 +34,7 @@ import {
 } from './group-chat/authored-language'
 import { mongoColl } from '../config/mongo'
 import { idString } from '../utils/mongo-id'
-import { escapeRegExp } from '../utils/name-match'
+import { accentBlindPattern } from '../utils/name-match'
 import { log } from '../utils/logger'
 import type { ObjectId } from 'mongodb'
 import type { WorldTextTranslationDoc } from '../models/world-text-translation.model'
@@ -401,7 +401,7 @@ export type WorldSearchFinder = (
 
 /**
  * The worlds whose shown title or description matches, in one language. The
- * term is literal (a "+" is a plus, not a regex), caseless; an empty term or a
+ * term is literal (a "+" is a plus, not a regex), caseless and accent-blind; an empty term or a
  * failed read matches nothing, so a search never fails Explore.
  */
 export async function searchTemplateIds(
@@ -412,7 +412,7 @@ export async function searchTemplateIds(
   const trimmed = String(term ?? '').trim()
   if (!trimmed) return []
   try {
-    const re = new RegExp(escapeRegExp(trimmed), 'i')
+    const re = new RegExp(accentBlindPattern(trimmed), 'i')
     const find: WorldSearchFinder = deps.find ?? (async (filter, options) => {
       const rows = await mongoColl.worldTextTranslations().find(filter, { projection: options.projection }).limit(200).toArray()
       return rows.map((row) => ({ template_id: row.template_id }))

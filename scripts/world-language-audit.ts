@@ -883,6 +883,13 @@ check('(m) searchTemplateIds escapes the term, filters by language, ignores an e
   assert.equal(filters.length, 1)
   assert.equal(filters[0].lang, 'pt')
 
+  rows.push({ template_id: lookalike, lang: 'pt', title: 'O Café', description: 'Uma canção.' })
+  for (const term of ['cafe', 'CAFÉ', 'cancao', 'canção']) {
+    assert.deepEqual((await searchTemplateIds(pt, term, { find })).map((id) => id.toHexString()), [lookalike.toHexString()], `"${term}" must match whatever its accents`)
+  }
+  assert.deepEqual(await searchTemplateIds(pt, 'cafo', { find }), [], 'another letter is not an accent')
+  filters.length = 1
+
   assert.deepEqual(await searchTemplateIds(pt, '   ', { find }), [], 'an empty term matches nothing')
   assert.equal(filters.length, 1, 'an empty term must not read the store')
 })
