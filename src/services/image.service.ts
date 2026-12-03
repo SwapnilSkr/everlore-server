@@ -2,7 +2,7 @@ import { generateImage } from '../ai'
 import sharp from 'sharp'
 import { storageService } from './storage.service'
 import { HttpError } from '../utils/http-error'
-import { screenImagePrompt } from '../utils/input-guard'
+import { screenPicturePrompt } from '../utils/input-guard-languages'
 import { encodeGeneratedStill, encodeUserImage } from '../utils/image-encoding'
 
 /**
@@ -159,8 +159,10 @@ export const imageService = {
     // filter, which is not ours, can change without notice, and is explicitly
     // not sufficient on its own. Screened here rather than at the controller so
     // every caller of this service inherits it.
-    const verdict = screenImagePrompt(stripServerDecorations(clean))
-    if (verdict.blocked) throw new HttpError(400, verdict.message!)
+    const verdict = screenPicturePrompt(stripServerDecorations(clean))
+    if (verdict.blocked) {
+      throw new HttpError(400, verdict.message!, verdict.category === 'incest' ? { code: 'picture_family' } : { code: 'picture_minor' })
+    }
     let img: { data: Buffer; contentType: string }
     try {
       img = await generateImage(clean)

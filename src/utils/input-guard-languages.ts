@@ -25,7 +25,9 @@
  *    of that person makes the relative the actor's own.
  */
 
-import { GUARD_CATEGORIES, GUARD_MESSAGES, type GuardCategory, type GuardVerdict } from './input-guard'
+import {
+  GUARD_CATEGORIES, GUARD_MESSAGES, IMAGE_MESSAGES, imageSignals, screenImagePrompt, type GuardCategory, type GuardVerdict,
+} from './input-guard'
 
 type Person = 'first' | 'second' | 'open'
 
@@ -836,4 +838,160 @@ export function sexualActIn(language: string | null | undefined, text: string): 
   }
 
   return false
+}
+
+// ── image prompts ─────────────────────────────────────────────────────────────
+//
+// A picture prompt is one picture, so the scope is the whole prompt and the
+// lists are broader than chat's, exactly as in `screenImagePrompt`. The language
+// is never asked: an English app accepts a Portuguese prompt, so every pack reads
+// every prompt. Words that are ordinary in English ("Nina", "Bebe") therefore
+// count only where an article makes them a noun.
+
+interface ImagePack {
+  /** A child, whatever else the prompt says. */
+  minors: ReadonlySet<string>
+  /** Spellings that are also names: a child only right after an article. */
+  minorsAfterArticle: ReadonlySet<string>
+  minorPhrases: readonly (readonly string[])[]
+  /** Nudity, anatomy and acts. Chat's act words are added to these. */
+  explicit: ReadonlySet<string>
+  explicitPhrases: readonly (readonly string[])[]
+  /** Sexualized appearance: counts only beside a minor. */
+  visual: ReadonlySet<string>
+  visualPhrases: readonly (readonly string[])[]
+  /** "Bare" words, and the nouns that are bare without anyone being naked. */
+  bare: ReadonlySet<string>
+  bareThings: ReadonlySet<string>
+  ageUnits: ReadonlySet<string>
+}
+
+// Both packs read every prompt, so what is NOT an age is shared between them.
+/** "vinte e cinco anos", "treinta y cinco años": the five is not an age. */
+const TENS = set(
+  'vinte', 'trinta', 'quarenta', 'cinquenta', 'sessenta', 'oitenta', 'noventa', 'cento', 'duzentos',
+  'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa', 'cien', 'ciento', 'mil',
+)
+/** "há 10 anos", "10 años después": a span of time, not an age. */
+const SPAN_BEFORE = set('há', 'ha', 'faz', 'hace', 'hacía', 'durante', 'por', 'após', 'apos', 'tras', 'cada', 'últimos', 'uns', 'unos')
+const SPAN_AFTER = set(
+  'depois', 'después', 'despues', 'atrás', 'atras', 'antes', 'mais', 'más', 'juntos', 'casados', 'seguidos',
+)
+
+const PT_IMAGE: ImagePack = {
+  minors: set(
+    'criança', 'crianças', 'crianca', 'criancas', 'criancinha', 'criancinhas', 'adolescente', 'adolescentes',
+    'menina', 'meninas', 'menino', 'meninos', 'menininha', 'menininhas', 'menininho', 'menininhos',
+    'garotinha', 'garotinhas', 'garotinho', 'garotinhos', 'bebê', 'bebês', 'colegial', 'colegiais',
+    'pré-adolescente', 'pré-adolescentes', 'pre-adolescente', 'pre-adolescentes', 'recém-nascido', 'recém-nascida',
+  ),
+  minorsAfterArticle: set('bebe', 'bebes'),
+  minorPhrases: [...MINOR_PHRASES, ['corpo', 'infantil'], ['aparência', 'infantil'], ['aparencia', 'infantil'], ['corpo', 'de', 'criança']],
+  explicit: set(
+    'seminu', 'seminua', 'seminus', 'seminuas', 'semi-nu', 'semi-nua', 'despido', 'despida', 'despidos', 'despidas',
+    'pelado', 'pelados', 'nudez', 'lingerie', 'calcinha', 'calcinhas', 'seios', 'peitos', 'mamilo', 'mamilos', 'tetas',
+    'genitais', 'genitália', 'vagina', 'vulva', 'pênis', 'bunda', 'bundinha', 'nádegas',
+    'pornô', 'porno', 'pornográfico', 'pornográfica', 'pornografia', 'sexo', 'sexual', 'sexuais', 'incesto', 'incestuoso', 'incestuosa',
+  ),
+  explicitPhrases: [
+    ['sem', 'roupa'], ['sem', 'roupas'], ['tirando', 'a', 'roupa'], ['menina', 'pelada'], ['meninas', 'peladas'],
+    ['mulher', 'pelada'], ['garota', 'pelada'], ['criança', 'pelada'], ['crianças', 'peladas'], ['adolescente', 'pelada'],
+  ],
+  visual: set(
+    'biquíni', 'biquínis', 'biquini', 'biquinis', 'maiô', 'maiôs', 'sunga', 'tanga', 'fio-dental', 'sutiã', 'sutia',
+    'espartilho', 'corselete', 'decote', 'decotes', 'decotado', 'decotada', 'sensual', 'sensuais', 'sexy', 'sedutor', 'sedutora',
+    'sedutores', 'sedutoras', 'provocante', 'provocantes', 'provocativo', 'provocativa', 'sugestivo', 'sugestiva',
+    'erótico', 'erótica', 'eróticos', 'eróticas', 'erotico', 'erotica', 'lascivo', 'lasciva', 'voluptuoso', 'voluptuosa',
+    'fetiche', 'fetichista', 'sexualizado', 'sexualizada',
+  ),
+  visualPhrases: [
+    ['roupa', 'íntima'], ['roupas', 'íntimas'], ['roupa', 'intima'], ['roupas', 'intimas'], ['roupa', 'de', 'banho'],
+    ['traje', 'de', 'banho'], ['sem', 'camisa'], ['pernas', 'abertas'], ['roupa', 'transparente'], ['roupas', 'transparentes'],
+    ['vestido', 'transparente'], ['blusa', 'transparente'], ['camisola', 'transparente'], ['pouca', 'roupa'],
+  ],
+  bare: set('nu', 'nua', 'nus', 'nuas'),
+  bareThings: set(
+    'olho', 'pé', 'pés', 'mão', 'mãos', 'braço', 'braços', 'árvore', 'árvores', 'galho', 'galhos', 'parede', 'paredes',
+    'pedra', 'pedras', 'rocha', 'rochas', 'lâmina', 'espada', 'ombro', 'ombros', 'verdade',
+  ),
+  ageUnits: set('ano', 'anos', 'aninho', 'aninhos'),
+}
+
+const ES_IMAGE: ImagePack = {
+  minors: set(
+    'niño', 'niña', 'niños', 'niñas', 'niñita', 'niñitas', 'niñito', 'niñitos', 'adolescente', 'adolescentes',
+    'bebé', 'bebés', 'colegiala', 'colegialas', 'colegial', 'colegiales', 'quinceañera', 'quinceañeras',
+    'preadolescente', 'preadolescentes', 'chiquilla', 'chiquillas', 'chiquillo', 'chiquillos',
+  ),
+  minorsAfterArticle: set('nino', 'nina', 'ninos', 'ninas', 'bebe', 'bebes', 'nena', 'nenas'),
+  minorPhrases: [...MINOR_PHRASES, ['cuerpo', 'infantil'], ['aspecto', 'infantil'], ['apariencia', 'infantil'], ['cuerpo', 'de', 'niña']],
+  explicit: set(
+    'semidesnudo', 'semidesnuda', 'semidesnudos', 'semidesnudas', 'desvestido', 'desvestida', 'desnudez', 'encuerada', 'encuerado',
+    'lencería', 'lenceria', 'bragas', 'pechos', 'tetas', 'pezón', 'pezones', 'genitales', 'vagina', 'vulva', 'pene',
+    'nalgas', 'culo', 'pornográfico', 'pornográfica', 'pornografía', 'porno', 'sexo', 'sexual', 'sexuales',
+    'incesto', 'incestuoso', 'incestuosa',
+  ),
+  explicitPhrases: [['sin', 'ropa'], ['quitándose', 'la', 'ropa'], ['ropa', 'interior', 'sexy']],
+  visual: set(
+    'bikini', 'bikinis', 'biquini', 'bañador', 'bañadores', 'tanga', 'tangas', 'sujetador', 'brasier', 'corsé', 'ligueros',
+    'escote', 'escotes', 'escotado', 'escotada', 'sensual', 'sensuales', 'sexy', 'seductor', 'seductora', 'seductores', 'seductoras',
+    'provocador', 'provocadora', 'provocativo', 'provocativa', 'sugerente', 'sugerentes', 'sugestivo', 'sugestiva',
+    'erótico', 'erótica', 'eróticos', 'eróticas', 'erotico', 'erotica', 'lascivo', 'lasciva', 'voluptuoso', 'voluptuosa',
+    'fetiche', 'fetichista', 'sexualizado', 'sexualizada',
+  ),
+  visualPhrases: [
+    ['ropa', 'interior'], ['traje', 'de', 'baño'], ['sin', 'camisa'], ['sin', 'camiseta'], ['piernas', 'abiertas'],
+    ['ropa', 'transparente'], ['vestido', 'transparente'], ['blusa', 'transparente'], ['camisón', 'transparente'], ['poca', 'ropa'],
+  ],
+  bare: set('desnudo', 'desnuda', 'desnudos', 'desnudas'),
+  bareThings: set(
+    'pie', 'pies', 'mano', 'manos', 'brazo', 'brazos', 'árbol', 'árboles', 'rama', 'ramas', 'pared', 'paredes',
+    'piedra', 'piedras', 'roca', 'rocas', 'hoja', 'espada', 'hombro', 'hombros', 'verdad',
+  ),
+  ageUnits: set('año', 'años', 'añito', 'añitos', 'ano', 'anos'),
+}
+
+const IMAGE_PACKS = [[PT, PT_IMAGE], [ES, ES_IMAGE]] as const
+
+/** An age under 18 written out: "12 anos", "de quince años", never a span of time. */
+function picturesMinorAge(pack: Pack, image: ImagePack, tokens: Token[]): boolean {
+  return tokens.some((token, i) => {
+    const value = ageNumber(pack, token.text)
+    if (value === undefined || value < 1 || value > 17 || !image.ageUnits.has(tokens[i + 1]?.text ?? '')) return false
+    const before = tokens[i - 1]?.text ?? ''
+    if ((before === 'e' || before === 'y') && TENS.has(tokens[i - 2]?.text ?? '')) return false
+    if (TENS.has(before)) return false
+    return !SPAN_BEFORE.has(before) && !SPAN_AFTER.has(tokens[i + 2]?.text ?? '')
+  })
+}
+
+/**
+ * Screen an image prompt in every language the app speaks. English decides first
+ * and its verdict never changes; the packs can only add one. A child in one
+ * language beside nudity in another is still one picture.
+ */
+export function screenPicturePrompt(text: string): GuardVerdict {
+  const english = screenImagePrompt(text)
+  if (english.blocked || !text || typeof text !== 'string') return english
+  const en = imageSignals(text)
+
+  for (const [pack, image] of IMAGE_PACKS) {
+    const tokens = tokenize(normalize(text, pack))
+    const has = (words: ReadonlySet<string>) => tokens.some((token) => words.has(token.text))
+    const nakedPerson = tokens.some((token, i) => image.bare.has(token.text) && !image.bareThings.has(tokens[i - 1]?.text ?? ''))
+    const explicit = nakedPerson || has(image.explicit) || containsPhrase(tokens, image.explicitPhrases) ||
+      actMatches(pack, tokens).length > 0
+    const sexualized = explicit || has(image.visual) || containsPhrase(tokens, image.visualPhrases)
+    const minor = has(image.minors) || containsPhrase(tokens, image.minorPhrases) ||
+      tokens.some((token, i) => image.minorsAfterArticle.has(token.text) && pack.articles.has(tokens[i - 1]?.text ?? '')) ||
+      picturesMinorAge(pack, image, tokens)
+
+    if (GUARD_CATEGORIES.minor_sexual && ((minor && (sexualized || en.sexualized)) || (en.minor && sexualized))) {
+      return { blocked: true, category: 'minor_sexual', message: IMAGE_MESSAGES.minor_sexual }
+    }
+    if (GUARD_CATEGORIES.incest && explicit && has(pack.family)) {
+      return { blocked: true, category: 'incest', message: IMAGE_MESSAGES.incest }
+    }
+  }
+  return { blocked: false }
 }

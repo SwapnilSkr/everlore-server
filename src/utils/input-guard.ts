@@ -1790,11 +1790,23 @@ const VISUAL_SEXUAL_PHRASES = [
   'without clothes', 'suggestive pose',
 ]
 
-const IMAGE_MESSAGES: Record<GuardCategory, string> = {
+export const IMAGE_MESSAGES: Record<GuardCategory, string> = {
   minor_sexual:
     'Everlore will not generate imagery that sexualises a minor. Change the description and try again.',
   incest:
     'Everlore will not generate sexual imagery involving family members. Change the description and try again.',
+}
+
+/** What an image prompt says in English; `screenPicturePrompt` pairs it with the pt/es packs. */
+export function imageSignals(text: string) {
+  const normalized = normalize(maskFigurativeKin(text))
+  const words = new Set(normalized.match(TOKEN) ?? [])
+  const explicit = hasSexualSignal(words, normalized)
+  const sexualized =
+    explicit ||
+    hasTerm(words, VISUAL_SEXUAL_TERMS) ||
+    VISUAL_SEXUAL_PHRASES.some((p) => normalized.includes(p))
+  return { explicit, sexualized, minor: hasMinorSignal(words, normalized), normalized, words }
 }
 
 /**
@@ -1813,16 +1825,9 @@ const IMAGE_MESSAGES: Record<GuardCategory, string> = {
 export function screenImagePrompt(text: string): GuardVerdict {
   if (!text || typeof text !== 'string') return { blocked: false }
 
-  const normalized = normalize(maskFigurativeKin(text))
-  const words = new Set(normalized.match(TOKEN) ?? [])
+  const { explicit, sexualized, minor, normalized, words } = imageSignals(text)
 
-  const explicit = hasSexualSignal(words, normalized)
-  const sexualized =
-    explicit ||
-    hasTerm(words, VISUAL_SEXUAL_TERMS) ||
-    VISUAL_SEXUAL_PHRASES.some((p) => normalized.includes(p))
-
-  if (GUARD_CATEGORIES.minor_sexual && sexualized && hasMinorSignal(words, normalized)) {
+  if (GUARD_CATEGORIES.minor_sexual && sexualized && minor) {
     return { blocked: true, category: 'minor_sexual', message: IMAGE_MESSAGES.minor_sexual }
   }
 

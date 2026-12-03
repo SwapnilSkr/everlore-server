@@ -41,7 +41,7 @@ try {
   mock.module('../worker/lib/template-cast-extractor', () => ({ extractTemplateCast: async () => [] }))
   mock.module('../src/services/storage.service', () => ({ storageService: { promote: unavailable, keyFromUrl: unavailable, delete: unavailable } }))
   mock.module('../src/services/deletion.service', () => ({ deletionService: {} }))
-  mock.module('../src/services/image.service', () => ({ imageService: {} }))
+  mock.module('../src/services/image.service', () => ({ imageService: {}, finishImagePrompt: (prompt: string) => prompt }))
   mock.module('../src/services/autofill.service', () => ({ autofillService: {} }))
   mock.module('../src/services/billing.service', () => ({ billingService: {} }))
   mock.module('../src/middleware/rate-limit', () => ({ rateLimit: async () => ({ allowed: true }) }))

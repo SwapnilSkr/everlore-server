@@ -18,7 +18,7 @@ import type { PlayerWorldAction } from '../utils/world-action'
 import { getRedisClient } from '../config/redis'
 import { generationLockKey } from '../utils/generation-lock'
 import { publicMediaEvent, withTurnMedia } from './media/events'
-import { screenPlayerInput } from '../utils/input-guard'
+import { screenPlayerInput, type GuardVerdict } from '../utils/input-guard'
 import { screenPlayerInputIn } from '../utils/input-guard-languages'
 import { HttpError } from '../utils/http-error'
 import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../utils/adult-consent'
@@ -37,6 +37,11 @@ export function fromIdeaTap(value: unknown): true | undefined {
  *  solo save: those jobs stay byte-identical to before the marker existed. */
 export function groupIdeaTapJobFields(group: boolean, value: unknown): { fromIdea?: true } {
   return group && fromIdeaTap(value) ? { fromIdea: true } : {}
+}
+
+/** A refused line names its theme in a code too: a pt/es app words the refusal itself. */
+function refusedLine(verdict: GuardVerdict): HttpError {
+  return new HttpError(400, verdict.message!, verdict.category === 'incest' ? { code: 'line_family' } : { code: 'line_minor' })
 }
 
 const users = () => mongoColl.users()
@@ -71,7 +76,7 @@ export const generationService = {
     // billing reservation on throw, and 400 reaches the client as BAD_REQUEST
     // carrying copy that names the theme (see utils/input-guard.ts).
     const verdict = screenPlayerInput(userMessage)
-    if (verdict.blocked) throw new HttpError(400, verdict.message!)
+    if (verdict.blocked) throw refusedLine(verdict)
 
     const instance = await worldInstances().findOne({ _id: parseObjectId(instanceId), player_id: parseObjectId(playerId) })
     if (!instance) throw new HttpError(404, 'That story could not be found.')
@@ -85,7 +90,7 @@ export const generationService = {
     // above is the one that reads them. Group chats dispatch through this same
     // path, so a group message is screened by the group save's language too.
     const languageVerdict = screenPlayerInputIn(session.reply_language, userMessage)
-    if (languageVerdict.blocked) throw new HttpError(400, languageVerdict.message!)
+    if (languageVerdict.blocked) throw refusedLine(languageVerdict)
 
     if (session.kind === 'group') {
       await requireIdentity(playerId)

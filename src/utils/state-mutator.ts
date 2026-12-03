@@ -10,9 +10,10 @@ export interface FlagMutation {
 
 /** Loose key for matching a model-emitted stat name to a tracked gauge:
  *  case-folded with separators and spaces removed, so "Heat", "heat ", and
- *  "player_heat" style casing/punctuation drift still lands on `heat`. */
+ *  "player_heat" style casing/punctuation drift still lands on `heat`. Accents
+ *  are folded, not dropped, so "Percepcao" still lands on `Percepção`. */
 function statKey(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return name.normalize('NFD').toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
 /**

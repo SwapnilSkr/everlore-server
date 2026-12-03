@@ -52,6 +52,10 @@ ok(
   'a genuinely untracked gauge is still dropped',
   JSON.stringify(applyStateMutations(base, { karma: { op: 'add', value: 9 } } as any, limits)) === JSON.stringify(base),
 )
+ok(
+  'a dropped accent still lands on the tracked gauge',
+  resolveStatKey('percepcao', ['Percepção', 'Tensão']) === 'Percepção' && resolveStatKey('PERCEPÇÃO', ['Percepção']) === 'Percepção',
+)
 ok('resolveStatKey prefers the exact tracked name', resolveStatKey('heat', ['heat', 'Heat']) === 'heat')
 ok('resolveStatKey refuses an ambiguous match', resolveStatKey('HEAT', ['heat', 'he_at']) === null)
 

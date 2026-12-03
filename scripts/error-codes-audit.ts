@@ -51,6 +51,8 @@ const TABLE: Record<string, readonly string[]> = {
   action_length: ['Write an action between 1 and 4000 characters.'],
   line_quiet: ['This line stays quiet.'],
   moment_unseen: ['This moment stays unseen.'],
+  // Worded per theme in utils/input-guard.ts, so no literal sits in the call.
+  line_minor: [], line_family: [], picture_minor: [], picture_family: [],
   purchase_other_account: ['This Google Play purchase belongs to another Everlore account'],
 }
 /**

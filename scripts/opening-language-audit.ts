@@ -328,7 +328,7 @@ mock.module('../src/services/group-chat/memory', () => ({ groupThreadFilter: () 
 mock.module('../src/services/group-chat/public', () => ({ publicGroupData: (value: Row) => value }))
 mock.module('../src/services/guest-policy', () => ({ requireIdentity: async () => {} }))
 mock.module('../src/utils/protagonist', () => ({ deriveProtagonist: async () => ({ name: 'Fixture' }) }))
-mock.module('../src/services/image.service', () => ({ imageService: {} }))
+mock.module('../src/services/image.service', () => ({ imageService: {}, finishImagePrompt: (prompt: string) => prompt }))
 
 // ── the code under test ──────────────────────────────────────────────────────
 const { instanceService } = await import('../src/services/instance.service')
