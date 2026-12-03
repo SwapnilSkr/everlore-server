@@ -566,6 +566,9 @@ export const instanceService = {
         },
       },
       { $unwind: { path: '$template', preserveNullAndEmptyArrays: true } },
+      // Group chats live in the Chats tab. Dropped here, not in the app, so the
+      // count and the pages hold only what "Your Realms" shows.
+      { $match: { 'template.kind': { $ne: 'group' } } },
     ]
     if (term) {
       pipeline.push({

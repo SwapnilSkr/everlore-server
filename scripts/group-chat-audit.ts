@@ -514,6 +514,11 @@ function collection(name: string) {
         return { toArray: async () => [...latest.values()] }
       }
       assert.equal(name, 'worldInstances')
+      // "Your Realms" must drop group chats before it counts and pages, or the
+      // app shows a count bigger than its list.
+      const dropsGroups = pipeline.findIndex(stage =>
+        ((stage.$match as Row | undefined)?.['template.kind'] as Row | undefined)?.$ne === 'group')
+      assert(dropsGroups >= 0 && dropsGroups < pipeline.findIndex(stage => stage.$facet), 'listRealms counts group chats')
       return { toArray: async () => [{ rows: rows(name).map(latest => ({ latest: clone(latest) })), count: [{ total: rows(name).length }] }] }
     },
     find(filter: Row = {}, options?: { projection?: Record<string, number> }) {
