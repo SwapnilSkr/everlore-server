@@ -14,6 +14,9 @@ import { effectivePlayerGender } from '../models/player-gender'
 import { getRedisClient } from '../config/redis'
 import { HttpError } from '../utils/http-error'
 import { idString, parseObjectId } from '../utils/mongo-id'
+import { escapeRegExp } from '../utils/name-match'
+import type { ReplyLanguageEntry } from '../utils/reply-language'
+import { searchTemplateIds } from './world-language.service'
 import { characterCodexService } from './character-codex.service'
 import { extractOpeningPlace } from './opening-place.service'
 import { kinshipGraphService } from './kinship-graph.service'
@@ -539,6 +542,7 @@ export const instanceService = {
     page: number = 1,
     limit: number = 12,
     search?: string,
+    searchLanguage?: ReplyLanguageEntry,
   ) {
     const playerOid = parseObjectId(playerId)
     const filter: Record<string, unknown> = { player_id: playerOid }
@@ -571,11 +575,15 @@ export const instanceService = {
       { $match: { 'template.kind': { $ne: 'group' } } },
     ]
     if (term) {
+      // Literal words, and the translated title the player sees, as in Explore.
+      const literal = escapeRegExp(term)
+      const translated = searchLanguage ? await searchTemplateIds(searchLanguage, term) : []
       pipeline.push({
         $match: {
           $or: [
-            { 'template.title': { $regex: term, $options: 'i' } },
-            { 'template.description': { $regex: term, $options: 'i' } },
+            { 'template.title': { $regex: literal, $options: 'i' } },
+            { 'template.description': { $regex: literal, $options: 'i' } },
+            ...(translated.length ? [{ _id: { $in: translated } }] : []),
           ],
         },
       })

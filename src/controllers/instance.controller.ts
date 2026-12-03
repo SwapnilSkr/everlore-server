@@ -73,6 +73,7 @@ export const instanceController = {
       Number(query.page) || 1,
       Number(query.limit) || 12,
       query.search,
+      entry,
     )
     if (!entry) return out
     return { ...out, realms: await localizeTemplateRows(out.realms, { entry, requesterId: user.id }) }

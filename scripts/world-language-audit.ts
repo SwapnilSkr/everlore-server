@@ -801,6 +801,11 @@ check('(y) the instance handlers overlay their rows, and both template public ca
   assert.ok(realms.includes('localizeTemplateRows(out.realms'), 'listRealms does not overlay its realms')
   assert.ok(realms.includes('if (!entry) return out'), 'listRealms must return the result itself without an entry')
 
+  assert.match(realms, /query\.search,\s*entry,/, 'listRealms does not search in the app language')
+  const realmSearch = section(readFileSync(`${root}/src/services/instance.service.ts`, 'utf8'), 'async listRealms(', '$facet')
+  assert.ok(realmSearch.includes('searchTemplateIds(searchLanguage, term)') && realmSearch.includes('{ _id: { $in: translated } }'), 'a realm is not found by its translated title')
+  assert.ok(!realmSearch.includes('$regex: term'), 'the words typed in realm search run as a pattern')
+
   for (const [anchor, until] of [['playStatus: async (', 'listByTemplate: async'], ['listByTemplate: async (', 'getById: async']] as const) {
     const handler = section(instanceControllerSource, anchor, until)
     assert.ok(handler.includes("headers?.['x-app-language']"), `${anchor} does not read x-app-language`)
