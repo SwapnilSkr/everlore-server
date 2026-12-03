@@ -818,6 +818,12 @@ check('(y) the instance handlers overlay their rows, and both template public ca
   assert.ok(getById.includes('sources: [template]'), 'the world detail does not pass its source')
 })
 
+check('(y2) a private world is never sent to the translator: not by the fill, not on publish', () => {
+  const fill = readFileSync(`${root}/scripts/fill-world-language.ts`, 'utf8')
+  assert.ok(section(fill, 'mongoColl.worldTemplates().find(', 'options.limitTemplates').includes('...discoveryReviewFilter()'), 'the fill reads private worlds')
+  assert.ok(section(controller, '  publish: async (', 'warmWorldLanguage(stored').includes("stored.visibility !== 'private'"), 'publishing privately translates the world')
+})
+
 // ── (z) a solo save's opening frame shows its world in the save's language ─
 const playWsSource = readFileSync(`${root}/src/services/play-ws.service.ts`, 'utf8')
 function soloFrameWiring(source: string) {

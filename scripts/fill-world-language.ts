@@ -27,6 +27,7 @@
 import { connectMongo, mongoColl } from '../src/config/mongo'
 import { enabledReplyLanguages } from '../src/utils/reply-language'
 import { translateWorld, worldDisplayTexts, worldLongTexts, worldRoleItems } from '../src/services/world-language.service'
+import { discoveryReviewFilter } from '../src/utils/world-review'
 import type { WorldTemplateDoc } from '../src/models/world-template.model'
 
 const HELP = `Fill every listed world's authored text in each enabled app language.
@@ -136,7 +137,9 @@ async function main() {
   // Connecting creates indexes, which is a write: a dry run must not.
   await connectMongo({ readOnly: !options.write })
   const cursor = mongoColl.worldTemplates().find(
-    { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' } },
+    // A player's private world is shown to nobody else, and its owner reads
+    // their own words: it never goes to a translator here.
+    { is_published: true, retired_at: { $exists: false }, moderation_status: { $ne: 'hidden' }, ...discoveryReviewFilter() },
     { projection: { title: 1, description: 1, global_lore: 1, scene_tags: 1, opening_line: 1, base_stats_template: 1, kind: 1, seed_cast: 1 } },
   )
   if (options.limitTemplates) cursor.limit(options.limitTemplates)

@@ -384,7 +384,7 @@ export const templateController = {
     await requireIdentity(user.id)
     const published = await templateService.publish(params.id, user.id, body?.visibility)
     const stored = await templateService.getById(params.id)
-    if (stored && stored.kind !== 'group') warmWorldLanguage(stored, enabledReplyLanguages())
+    if (stored && stored.kind !== 'group' && stored.visibility !== 'private') warmWorldLanguage(stored, enabledReplyLanguages())
     return published
   },
 
