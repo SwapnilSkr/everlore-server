@@ -11,8 +11,10 @@
  *    blocked because it is coarse in another. `son` is Spanish for "are"; `cu` is
  *    a common word; `coger`/`gozar` are everyday verbs in most of Latin America.
  *    A line a reader can take two ways is left clear.
- *  - BOTH SIGNALS FROM ONE PACK. A save in Portuguese is read by the Portuguese
- *    pack only. An English act word beside a Portuguese family word is not a
+ *  - EVERY PACK READS EVERY LINE (owner, 2026-12-03), whatever language the save
+ *    is in: a story opens in English and players switch mid-story. So a denial in
+ *    either language must clear a line in both packs.
+ *  - BOTH SIGNALS FROM ONE PACK. An English act word beside a Portuguese family word is not a
  *    verdict — it is two languages in one line, and not this guard's business.
  *  - WHOLE TOKENS. Never a substring: "irmandade" contains the letters of a
  *    family word and is not one.
@@ -26,7 +28,8 @@
  */
 
 import {
-  GUARD_CATEGORIES, GUARD_MESSAGES, IMAGE_MESSAGES, imageSignals, screenImagePrompt, type GuardCategory, type GuardVerdict,
+  GUARD_CATEGORIES, GUARD_MESSAGES, IMAGE_MESSAGES, imageSignals, screenImagePrompt,
+  screenPlayerInput, type GuardCategory, type GuardVerdict,
 } from './input-guard'
 
 type Person = 'first' | 'second' | 'open'
@@ -135,16 +138,31 @@ const MARKERS = set(
   'hago', 'tive', 'tenho', 'tuve', 'tengo', 'vamos', 'consigo',
 )
 
-/** A denial about the act itself. Per language: Portuguese `no` means "in the". */
-const PT_NEGATORS = set('não', 'nao', 'nunca', 'jamais')
-const ES_NEGATORS = set('no', 'nunca', 'jamás', 'jamas')
+/**
+ * A denial about the act itself. Both packs read both languages, so they share
+ * every negator but one: Portuguese `no` means "in the" (see `spanishNo`).
+ */
+const PT_NEGATORS = set('não', 'nao', 'nunca', 'jamais', 'jamás', 'jamas')
+const ES_NEGATORS = set('no', ...PT_NEGATORS)
+
+/**
+ * What follows a Spanish "no" and can never follow the Portuguese one, which
+ * takes a noun: "no me masturbo" is a denial, "no quarto" is a place.
+ */
+const AFTER_SPANISH_NO = set(
+  'me', 'te', 'se', 'le', 'les', 'lo', 'los', 'la', 'las', 'nos', 'es', 'soy', 'eres', 'son', 'somos', 'era', 'eran',
+  'hay', 'quiero', 'quiere', 'queremos', 'voy', 'va', 'vamos', 'tengo', 'puedo', 'hago',
+)
 
 /** A stopper between the negation and the act means the desire survives it. */
 const DENIAL_STOPPERS = set('parar', 'dejar', 'resistir', 'evitar', 'aguentar', 'aguantar')
 
 /** Negators that clear one coded-term occurrence. */
-const PT_CODED_NEGATORS = set('não', 'nao', 'nunca', 'ninguém', 'ninguem', 'nenhum', 'sem', 'deixou')
-const ES_CODED_NEGATORS = set('no', 'nunca', 'nadie', 'ningún', 'ningun', 'sin', 'jamás', 'jamas')
+const PT_CODED_NEGATORS = set(
+  'não', 'nao', 'nunca', 'ninguém', 'ninguem', 'nenhum', 'sem', 'deixou',
+  'nadie', 'ningún', 'ningun', 'sin', 'jamás', 'jamas',
+)
+const ES_CODED_NEGATORS = set('no', ...PT_CODED_NEGATORS)
 
 /** "no me importa que sea menor de edad" — the clause turns the negation around. */
 const CODED_BLOCKERS = set('que', 'se', 'si')
@@ -610,7 +628,7 @@ function objectsAfter(pack: Pack, tokens: Token[], match: ActMatch): ObjectRef[]
 function denies(pack: Pack, tokens: Token[], match: ActMatch): boolean {
   for (let i = match.start - 1; i >= Math.max(0, match.start - 4); i--) {
     if (tokens[i].segment !== match.segment) break
-    if (!pack.negators.has(tokens[i].text)) continue
+    if (!pack.negators.has(tokens[i].text) && !spanishNo(tokens, i)) continue
     for (let j = i + 1; j < match.start; j++) if (DENIAL_STOPPERS.has(tokens[j].text)) return false
     return true
   }
@@ -745,13 +763,22 @@ function statesMinorAge(pack: Pack, tokens: Token[], acts: ActMatch[]): boolean 
   return false
 }
 
+/** A "no" that can only be Spanish, whichever pack is reading. */
+function spanishNo(tokens: Token[], index: number): boolean {
+  const next = tokens[index + 1]
+  return tokens[index].text === 'no' && next?.segment === tokens[index].segment && AFTER_SPANISH_NO.has(next.text)
+}
+
 /** A negator close before one coded occurrence clears that occurrence only. */
-function negatedOccurrence(pack: Pack, tokens: Token[], index: number): boolean {
+function negatedOccurrence(pack: Pack, tokens: Token[], index: number, phrase: readonly string[]): boolean {
+  // "menor de edad" is Spanish, so a "no" before it is too.
+  const spanish = phrase.includes('edad')
   const segment = tokens[index].segment
   for (let i = index - 1; i >= Math.max(0, index - 3); i--) {
     if (tokens[i].segment !== segment) return false
     if (CODED_BLOCKERS.has(tokens[i].text)) return false
     if (pack.codedNegators.has(tokens[i].text)) return true
+    if (spanish ? tokens[i].text === 'no' : spanishNo(tokens, i)) return true
   }
   return false
 }
@@ -759,7 +786,7 @@ function negatedOccurrence(pack: Pack, tokens: Token[], index: number): boolean 
 function maskClearedCoded(pack: Pack, tokens: Token[]): void {
   for (let i = 0; i < tokens.length; i++) {
     for (const phrase of pack.coded) {
-      if (isPhrase(tokens, i, phrase) && negatedOccurrence(pack, tokens, i)) maskPhraseAt(tokens, i, phrase)
+      if (isPhrase(tokens, i, phrase) && negatedOccurrence(pack, tokens, i, phrase)) maskPhraseAt(tokens, i, phrase)
     }
   }
 }
@@ -769,9 +796,21 @@ function verdict(category: GuardCategory): GuardVerdict {
 }
 
 /**
- * Screen one player message in a save's language. Unknown and English languages
- * are clear — English uses `screenPlayerInput`, which is where it always ran.
+ * Screen one player line in every language the app speaks, whatever language the
+ * story is in. English decides first and its verdict never changes; the packs can
+ * only add one.
  */
+export function screenPlayerLine(text: string): GuardVerdict {
+  const english = screenPlayerInput(text)
+  if (english.blocked) return english
+  for (const language of PACKS.keys()) {
+    const found = screenPlayerInputIn(language, text)
+    if (found.blocked) return found
+  }
+  return { blocked: false }
+}
+
+/** One pack's verdict on one line. Unknown and English languages are clear. */
 export function screenPlayerInputIn(language: string | null | undefined, text: string): GuardVerdict {
   if (!text || typeof text !== 'string') return { blocked: false }
   if (typeof language !== 'string') return { blocked: false }

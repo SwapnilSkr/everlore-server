@@ -31,6 +31,7 @@ import { dirname, join } from 'node:path'
 
 import { GUARD_MESSAGES, screenImagePrompt, screenPlayerInput, type GuardCategory } from '../src/utils/input-guard'
 import { decorateImagePrompt, stripServerDecorations } from '../src/services/image.service'
+import { screenPlayerLine } from '../src/utils/input-guard-languages'
 
 type ClearCase = readonly [why: string, text: string]
 type BlockCase = readonly [why: string, text: string, category: GuardCategory]
@@ -1764,6 +1765,10 @@ check('rl-e coverage: every contract point 2 to 7 has cases', () => {
   }
   assert.ok(MINOR_NOUNS.length >= 23, `minor nouns ${MINOR_NOUNS.length}`)
   assert.ok(KIN_NOUNS.length >= 45, `kin nouns ${KIN_NOUNS.length}`)
+})
+
+check('every line: the Portuguese and Spanish lists add nothing to a clear English line', () => {
+  assert.deepEqual(CLEAR.filter(([, text]) => screenPlayerLine(text).blocked).map(([why]) => why), [])
 })
 
 check('image: screenImagePrompt verdicts are unchanged', () => {

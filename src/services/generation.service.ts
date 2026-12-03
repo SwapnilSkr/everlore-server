@@ -18,8 +18,8 @@ import type { PlayerWorldAction } from '../utils/world-action'
 import { getRedisClient } from '../config/redis'
 import { generationLockKey } from '../utils/generation-lock'
 import { publicMediaEvent, withTurnMedia } from './media/events'
-import { screenPlayerInput, type GuardVerdict } from '../utils/input-guard'
-import { screenPlayerInputIn } from '../utils/input-guard-languages'
+import type { GuardVerdict } from '../utils/input-guard'
+import { screenPlayerLine } from '../utils/input-guard-languages'
 import { HttpError } from '../utils/http-error'
 import { adultAllowed, ADULT_CONSENT_PROJECTION } from '../utils/adult-consent'
 
@@ -74,8 +74,9 @@ export const generationService = {
     // Hard content bound on the player's own words, before any model sees them.
     // Runs first so a blocked turn costs nothing: the WS handler releases the
     // billing reservation on throw, and 400 reaches the client as BAD_REQUEST
-    // carrying copy that names the theme (see utils/input-guard.ts).
-    const verdict = screenPlayerInput(userMessage)
+    // carrying copy that names the theme (see utils/input-guard.ts). Every
+    // language's list reads every line: a story's language can change on any turn.
+    const verdict = screenPlayerLine(userMessage)
     if (verdict.blocked) throw refusedLine(verdict)
 
     const instance = await worldInstances().findOne({ _id: parseObjectId(instanceId), player_id: parseObjectId(playerId) })
@@ -84,13 +85,6 @@ export const generationService = {
     const directWith = await resolveGroupThread(instance, params.directWith)
     const requestedAt = Date.now()
     const session = await instanceService.loadSession(instanceId, playerId)
-
-    // The save's own language gets its own pack, and only that pack. English
-    // saves and languages without a pack are clear here; the English screen
-    // above is the one that reads them. Group chats dispatch through this same
-    // path, so a group message is screened by the group save's language too.
-    const languageVerdict = screenPlayerInputIn(session.reply_language, userMessage)
-    if (languageVerdict.blocked) throw refusedLine(languageVerdict)
 
     if (session.kind === 'group') {
       await requireIdentity(playerId)

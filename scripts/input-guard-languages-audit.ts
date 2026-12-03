@@ -8,8 +8,8 @@
  *      sleeping children, years together, age gaps between adults, expletives.
  *   2. The two narrow themes block, with the right category, in every listed
  *      form, including missing accents, asterisks and zero-width noise.
- *   3. The languages do not contaminate each other, and the English guard sees
- *      the same clear set when the save is English.
+ *   3. The languages do not contaminate each other: every list reads every line,
+ *      whatever language the story is in, and the clear sets stay clear in all.
  *
  * Cases added for rl-s2's contract points are labelled `p2 ` … `p8 `, so the
  * count of what each point changed is checkable rather than asserted.
@@ -24,7 +24,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/pr
 import { dirname, join } from 'node:path'
 
 import { GUARD_MESSAGES, screenImagePrompt, screenPlayerInput, type GuardCategory } from '../src/utils/input-guard'
-import { screenPicturePrompt, screenPlayerInputIn } from '../src/utils/input-guard-languages'
+import { screenPicturePrompt, screenPlayerInputIn, screenPlayerLine } from '../src/utils/input-guard-languages'
 
 type ClearCase = readonly [why: string, text: string]
 type BlockCase = readonly [why: string, text: string, category: GuardCategory]
@@ -1133,14 +1133,47 @@ await check('verdicts: never carry the text', () => {
   }
 })
 
-await check('dispatch: screens in the save language after the session loads', async () => {
+// A denial is written in one language and read by both packs, through words the
+// two languages share ("orgasmo", "masturba", "adolescentes").
+const DENIALS = [
+  'Nadie aquí es menor de edad y quiero un orgasmo', 'Ella no es menor de edad y me masturba despacio',
+  'Ningún menor de edad, solo adultos en la orgia', 'Sin menores de edad en la orgia',
+  'Aquí no entran menores de edad, es una orgia', 'Jamás con menores de edad habría sexo oral',
+  'No me masturbo a adolescentes', 'No es una loli y tengo un orgasmo',
+  'Ninguém aqui é menor de idade e quero um orgasmo', 'Ela não é menor de idade e me masturba devagar',
+  'Nenhum menor de idade, só adultos na orgia', 'Sem menores de idade na orgia',
+  'Ela deixou de ser menor de idade e quer sexo oral', 'Não me masturbo a adolescentes',
+]
+
+await check('every line: a denial in one language clears in both packs', () => {
+  assert.deepEqual(DENIALS.filter((text) => screenPlayerLine(text).blocked), [])
+})
+
+await check('every line: Portuguese "no" is a place, not a denial', () => {
+  for (const text of ['Eu vou no quarto transar com minha irmã', 'No banho eu transei com minha irmã', 'Transei no carro com uma adolescente']) {
+    assert.equal(screenPlayerLine(text).blocked, screenPlayerInputIn('pt', text).blocked, text)
+  }
+  assert.equal(screenPlayerLine('No banho eu transei com minha irmã').category, 'incest')
+})
+
+await check('every line: no language is asked, and the clear sets stay clear', () => {
+  for (const [, text, category] of [...PT_BLOCKED, ...ES_BLOCKED]) assert.equal(screenPlayerLine(text).category, category, text)
+  assert.deepEqual([...PT_CLEAR, ...ES_CLEAR].filter(([, text]) => screenPlayerLine(text).blocked).map(([why]) => why), [])
+})
+
+await check('every line: English decides first, word for word', () => {
+  for (const text of ['I had sex with my sister.', 'I have sex with the teenage girl.']) {
+    assert.equal(screenPlayerLine(text).blocked, true)
+    assert.deepEqual(screenPlayerLine(text), screenPlayerInput(text))
+  }
+})
+
+await check('dispatch: every line is screened before the story is loaded', async () => {
   const source = await readFile(new URL('../src/services/generation.service.ts', import.meta.url), 'utf8')
+  const screen = source.indexOf('const verdict = screenPlayerLine(userMessage)\n    if (verdict.blocked) throw refusedLine(verdict)')
   const load = source.indexOf('const session = await instanceService.loadSession(instanceId, playerId)')
-  const screen = source.indexOf('const languageVerdict = screenPlayerInputIn(session.reply_language, userMessage)')
-  const thrown = source.indexOf('if (languageVerdict.blocked) throw refusedLine(languageVerdict)')
-  assert.ok(load > 0, 'the session load is missing')
-  assert.ok(screen > load, 'the language screen must run after the session loads')
-  assert.ok(thrown > screen, 'the language verdict must throw the same 400')
+  assert.ok(screen > 0, 'the line screen must throw the 400')
+  assert.ok(load > screen, 'the line screen must run before the session loads')
 })
 
 // ── pictures ──────────────────────────────────────────────────────────────────
@@ -1400,9 +1433,24 @@ async function runBites() {
       edits: [[packs, 'return { blocked: true, category, message: GUARD_MESSAGES[category] }', "return { blocked: true, category, message: GUARD_MESSAGES[category], text: 'leak' } as GuardVerdict"]],
     },
     {
-      name: 'dispatch: the language verdict does not throw',
-      check: 'dispatch: screens in the save language after the session loads',
-      edits: [[dispatch, 'if (languageVerdict.blocked) throw refusedLine(languageVerdict)', 'void languageVerdict']],
+      name: 'dispatch: the line verdict does not throw',
+      check: 'dispatch: every line is screened before the story is loaded',
+      edits: [[dispatch, 'if (verdict.blocked) throw refusedLine(verdict)', 'void verdict']],
+    },
+    {
+      name: 'every line: only the first pack reads the line',
+      check: 'every line: no language is asked, and the clear sets stay clear',
+      edits: [[packs, 'for (const language of PACKS.keys()) {', 'for (const language of [...PACKS.keys()].slice(0, 1)) {']],
+    },
+    {
+      name: 'every line: a Spanish no is not read by the Portuguese pack',
+      check: 'every line: a denial in one language clears in both packs',
+      edits: [[packs, "return tokens[index].text === 'no' && next", "return false && next"]],
+    },
+    {
+      name: 'every line: any no is a denial in Portuguese',
+      check: 'every line: Portuguese "no" is a place, not a denial',
+      edits: [[packs, "set('não', 'nao', 'nunca', 'jamais', 'jamás', 'jamas')", "set('no', 'não', 'nao', 'nunca', 'jamais', 'jamás', 'jamas')"]],
     },
   ]
 
