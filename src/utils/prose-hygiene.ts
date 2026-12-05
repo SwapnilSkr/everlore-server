@@ -25,7 +25,7 @@ export interface ProseHygieneIssue {
   detail?: string;
 }
 
-interface ProseHygieneInput {
+export interface ProseHygieneInput {
   narrative: string;
   characterNames?: string[];
   messageLength?: MessageLength;
@@ -655,6 +655,37 @@ export function validateProseHygiene(
 }
 
 /**
+ * Narration that leaves the third person on a third-person save. Reads
+ * ENGLISH text only (the reply on an English save, the hidden English copy
+ * otherwise): person is a closed grammatical class in English, and a
+ * pro-drop language like Portuguese shows it only in the verb ending, which
+ * the faithful copy turns into a pronoun. Narration spans only, so a
+ * character saying "I" in dialogue never counts.
+ */
+export function narrationPersonIssues(input: {
+  englishNarrative: string | null | undefined;
+  playerAddressMode?: "you" | "role" | "self";
+}): ProseHygieneIssue[] {
+  if (input.playerAddressMode !== "role") return [];
+  const text = String(input.englishNarrative || "");
+  if (!text.trim()) return [];
+  const narration = (text.match(/\*[^*\n]+\*/g) || []).join(" ");
+  const first = /\b(?:I|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself)\b/.test(narration);
+  const second = /\b(?:[Yy]ou|[Yy]our|[Yy]ours|[Yy]ourself|[Yy]ourselves)\b/.test(
+    narration,
+  );
+  if (!first && !second) return [];
+  return [
+    {
+      code: "narration_person_drift",
+      severity: "warning",
+      message: "Narration left the third person.",
+      detail: [first && "first", second && "second"].filter(Boolean).join(", "),
+    },
+  ];
+}
+
+/**
  * HOUSE PROSE FORMAT, ENFORCED STRUCTURALLY.
  *
  * The narrator is asked for exactly one shape (`RESPONSE FORMAT` in
@@ -930,6 +961,22 @@ function normalizeLengthLayout(narrative: string, messageLength?: MessageLength)
   return normalized.replace(/\n\s*\n+/g, " ").replace(/[ \t]{2,}/g, " ").trim();
 }
 
+export function repairAddressRule(
+  input: Pick<ProseHygieneInput, "replyLanguage" | "playerAddressMode">,
+): string {
+  if (input.replyLanguage) {
+    return (
+      '- Preserve immersive protagonist address. Never call the visible protagonist "player" or "user". ' +
+      (input.playerAddressMode === "self"
+        ? "Keep the narration in the first person of the protagonist, in that language's first-person forms."
+        : input.playerAddressMode === "you"
+          ? "Keep addressing the player in the second person, in that language's second-person forms."
+          : "Keep the narration in the third person about the protagonist, in that language's third-person forms; never first- or second-person forms, even where the language drops the pronoun.")
+    );
+  }
+  return `- Preserve immersive protagonist address. Never call the visible protagonist "player" or "user". ${input.playerAddressMode === "self" ? 'Refer to myself as I/me/my in narration.' : input.playerAddressMode === "you" ? 'Refer to them as "you" in both dialogue and narration.' : 'Refer to them by canonical name or natural third-person pronouns.'}`;
+}
+
 export async function repairProseHygiene(
   input: ProseHygieneInput & { model: string },
 ): Promise<{
@@ -957,19 +1004,17 @@ export async function repairProseHygiene(
 
   const replyLanguageName = input.replyLanguageName || input.replyLanguage || ''
   // Non-English reply: name the language and forbid translating the rewrite.
-  // The two English-only surface prescriptions below are dropped with it — an
-  // English sample sentence and English pronouns ("you"/"I") are the ways a
-  // rewrite gets pulled back into English. An English reply adds no line and
-  // keeps both prescriptions verbatim.
+  // The English-only wording goes with it — an English sample sentence and
+  // English pronouns ("you"/"I") are the ways a rewrite gets pulled back into
+  // English. The address rule stays, stated in the language's own person forms.
+  // An English reply adds no line and keeps both prescriptions verbatim.
   const replyLanguageRule = input.replyLanguage
     ? `- The story prose is in ${replyLanguageName}. The rewrite must stay in ${replyLanguageName}; never translate it into English.\n`
     : ''
   const spokenQuoteRule = input.replyLanguage
     ? '- Spoken aloud words must be wrapped in double quotes.'
     : '- Spoken aloud words must be wrapped in double quotes, like "I missed you."'
-  const addressRule = input.replyLanguage
-    ? '- Preserve immersive protagonist address. Never call the visible protagonist "player" or "user".'
-    : `- Preserve immersive protagonist address. Never call the visible protagonist "player" or "user". ${input.playerAddressMode === "self" ? 'Refer to myself as I/me/my in narration.' : input.playerAddressMode === "you" ? 'Refer to them as "you" in both dialogue and narration.' : 'Refer to them by canonical name or natural third-person pronouns.'}`
+  const addressRule = repairAddressRule(input)
 
   const repairPrompt = `Rewrite the story prose below to fix formatting and name hygiene only.
 

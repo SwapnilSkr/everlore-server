@@ -426,6 +426,8 @@ await check('processor: the post-stream half reads the native copies only where 
     'const finalNarrative = nativeNarrative',
     'playerInput: nativePlayerInputRaw,',
     'proseNative: nativeNarrative,',
+    // The person check reads the native reply only on an English save, where it is English.
+    'englishNarrative: witnessLanguage ? acceptedWitness?.prose ?? null : nativeNarrative',
   ]
   const offenders: string[] = []
   for (const line of post.split('\n')) {

@@ -971,7 +971,7 @@ const generationSource = readFileSync(`${root}/worker/processors/generation.proc
 /** (s)'s assertions, so a bite runs them against a mutated source. */
 function glossaryWiring(promptSource: string, workerSource: string): void {
   const block = section(promptSource, 'if (input.replyLanguage) {', "markMessagePart('reply_language')")
-  assert.ok(block.includes('replyLanguageRule(input.replyLanguage)'), 'the language rule is the message')
+  assert.ok(block.includes('replyLanguageRule(input.replyLanguage'), 'the language rule is the message')
   assert.ok(block.includes('placeNameRule('), 'the place glossary joins the same message')
   assert.ok(
     promptSource.includes('export function placeNameRule(pairs: ReadonlyArray<{ name: string; shown: string }>): string'),
@@ -1029,7 +1029,7 @@ check('(t) an English prompt is byte-identical and an es prompt carries the glos
 
   const noPairs = buildPrompt({ ...basePromptInput(), replyLanguage: es() })
   const noPairsLast = noPairs.messages[noPairs.messages.length - 2]
-  assert.equal(noPairsLast.content, replyLanguageRule(es()), 'without pairs the message is exactly the language rule')
+  assert.equal(noPairsLast.content, replyLanguageRule(es(), 'third'), 'without pairs the message is exactly the language rule')
 })
 
 // ── bites: each rule, removed, must make its check fail ────────────────────

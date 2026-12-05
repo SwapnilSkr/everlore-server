@@ -127,10 +127,17 @@ export function startingLanguage(params: {
  * The one narrator instruction. It must be the last system message before the
  * user turn and is only sent for a non-English save. An entry authored without
  * a `variety` produces exactly the text it produced before that field existed.
+ * `pov` adds a point-of-view sentence for a non-sentient save; absent, the text
+ * is unchanged.
  */
-export function replyLanguageRule(entry: ReplyLanguageEntry): string {
+export function replyLanguageRule(entry: ReplyLanguageEntry, pov?: 'first' | 'third'): string {
   const variety = entry.variety ? ` Use ${entry.variety}.` : ''
-  return `REPLY LANGUAGE (hard rule, overrides everything above about wording): write the ENTIRE reply in ${entry.name}: every line of narration, dialogue and attribution. No English sentence anywhere.${variety} Keep the names of people and places exactly as given. The format is unchanged: dialogue in double quotes, every other visible word in single-asterisk italics.`
+  const povRule = pov
+    ? pov === 'first'
+      ? ` POINT OF VIEW still holds in ${entry.name}: the protagonist's own actions take first-person forms.`
+      : ` POINT OF VIEW still holds in ${entry.name}: the protagonist's actions take third-person forms, never first- or second-person ones, even where ${entry.name} drops the pronoun.`
+    : ''
+  return `REPLY LANGUAGE (hard rule, overrides everything above about which language to write in): write the ENTIRE reply in ${entry.name}: every line of narration, dialogue and attribution. No English sentence anywhere.${variety} Keep the names of people and places exactly as given. The format is unchanged: dialogue in double quotes, every other visible word in single-asterisk italics.${povRule}`
 }
 
 /**

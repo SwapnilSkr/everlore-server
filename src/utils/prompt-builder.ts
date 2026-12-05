@@ -646,6 +646,9 @@ function recentHygieneReminders(events: any[], messageLength?: MessageLength): s
   if (codes.has('possible_unsupported_shared_history')) {
     reminders.push('Do not repeat or build on a shared workplace, habitual contact, or prior relationship unless the supplied continuity or character reference explicitly establishes it.')
   }
+  if (codes.has('narration_person_drift')) {
+    reminders.push('A recent reply slipped out of the third person. Narrate the protagonist only in the third person, in whatever language the story is in: a verb form that means "I" or "you" is first or second person even when the pronoun is dropped.')
+  }
   return reminders
 }
 
@@ -1454,7 +1457,7 @@ ${continuityTurns.join('\n\n')}${immediateBeat}`,
     const placeRule = placeNameRule(input.placeNames ?? [])
     messages.push({
       role: 'system',
-      content: replyLanguageRule(input.replyLanguage) + (placeRule ? `\n${placeRule}` : ''),
+      content: replyLanguageRule(input.replyLanguage, input.isSentient ? undefined : pov) + (placeRule ? `\n${placeRule}` : ''),
     })
   }
   markMessagePart('reply_language')

@@ -133,7 +133,7 @@ await check('off = English: disabled/unknown/en codes are undefined', () => {
   ])
   // The rule is the contract's exact text, with the registry name.
   const rule = replyLanguageRule(PT)
-  assert.ok(rule.startsWith('REPLY LANGUAGE (hard rule, overrides everything above about wording): write the ENTIRE reply in Brazilian Portuguese:'))
+  assert.ok(rule.startsWith('REPLY LANGUAGE (hard rule, overrides everything above about which language to write in): write the ENTIRE reply in Brazilian Portuguese:'))
   assert.ok(rule.includes('every line of narration, dialogue and attribution. No English sentence anywhere.'))
   assert.ok(rule.includes('Keep the names of people and places exactly as given.'))
   assert.ok(rule.endsWith('The format is unchanged: dialogue in double quotes, every other visible word in single-asterisk italics.'))
@@ -150,7 +150,7 @@ await check('style: the es narrator rule names Latin American Spanish and the de
   // An entry authored without a variety produces exactly the old rule text.
   assert.equal(
     replyLanguageRule({ code: 'es', name: 'Spanish', label: 'Español' }),
-    'REPLY LANGUAGE (hard rule, overrides everything above about wording): write the ENTIRE reply in Spanish: every line of narration, dialogue and attribution. No English sentence anywhere. Keep the names of people and places exactly as given. The format is unchanged: dialogue in double quotes, every other visible word in single-asterisk italics.',
+    'REPLY LANGUAGE (hard rule, overrides everything above about which language to write in): write the ENTIRE reply in Spanish: every line of narration, dialogue and attribution. No English sentence anywhere. Keep the names of people and places exactly as given. The format is unchanged: dialogue in double quotes, every other visible word in single-asterisk italics.',
   )
   // Detection is unchanged: any Spanish reads as Spanish, whatever the variety.
   const request = buildReplyLanguageRequest('Hola, ¿cómo estás?', [pt, es])
@@ -195,7 +195,7 @@ await check('prompt: the rule is the last system message before the user turn', 
   const before = withRule.messages[withRule.messages.length - 2]
   assert.equal(last.role, 'user')
   assert.equal(before.role, 'system')
-  assert.equal(before.content, replyLanguageRule(PT))
+  assert.equal(before.content, replyLanguageRule(PT, 'third'))
   // The rule is the only addition: the rest of the prompt is unchanged.
   assert.deepEqual(withRule.messages.slice(0, -2), base.messages.slice(0, -1))
   assert.ok(withRule.parts.some((part) => part.name === 'reply_language'))
@@ -442,7 +442,7 @@ async function runBites() {
     {
       name: 'prompt: the rule is not last',
       check: 'prompt: the rule is the last system message before the user turn',
-      edits: [[promptBuilder, "    messages.push({ role: 'system', content: replyLanguageRule(input.replyLanguage) })", "    messages.unshift({ role: 'system', content: replyLanguageRule(input.replyLanguage) })"]],
+      edits: [[promptBuilder, "    messages.push({\n      role: 'system',\n      content: replyLanguageRule(", "    messages.unshift({\n      role: 'system',\n      content: replyLanguageRule("]],
     },
     {
       name: 'replay: the rule is not last after the directive',

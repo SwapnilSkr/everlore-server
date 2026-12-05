@@ -48,6 +48,7 @@
     "audit:error-codes": "bun --no-env-file run scripts/error-codes-audit.ts",
     "audit:whats-new-language": "bun --no-env-file run scripts/whats-new-language-audit.ts",
     "audit:reply-language": "bun --no-env-file run scripts/reply-language-audit.ts",
+    "audit:narration-person": "bun --no-env-file run scripts/narration-person-audit.ts",
     "audit:reply-language-detect": "bun --no-env-file run scripts/reply-language-detect-audit.ts",
     "audit:memory-archive-null": "bun --no-env-file run scripts/memory-archive-null-audit.ts",
     "audit:mongo-index-partial": "bun --no-env-file run scripts/mongo-index-partial-audit.ts",

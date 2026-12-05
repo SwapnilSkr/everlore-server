@@ -30,7 +30,7 @@ import { parsePlayerInput } from '../../src/utils/player-input-parser'
 import { NAME_END, NAME_LOWER, NAME_START, NAME_UPPER } from '../../src/utils/name-match'
 import { applyStateMutations, applyFlagMutations } from '../../src/utils/state-mutator'
 import { countTokens } from '../../src/utils/token-counter'
-import { normalizeNarrationMarkers, validateProseHygiene } from '../../src/utils/prose-hygiene'
+import { narrationPersonIssues, normalizeNarrationMarkers, validateProseHygiene } from '../../src/utils/prose-hygiene'
 import { idString, parseObjectId } from '../../src/utils/mongo-id'
 import { instanceService } from '../../src/services/instance.service'
 import { liveInstanceExists } from '../../src/utils/live-instance'
@@ -1742,16 +1742,24 @@ ${
   // next prompt; it does not produce a second, canonical version of this turn.
   // Replay/edit flows are unstreamed replacements and retain their dedicated
   // hygiene-repair path in memory.service.
-  const proseHygieneIssues = validateProseHygiene({
-    // Hygiene audits the prose that streamed, native, on every save (§4).
-    narrative: nativeNarrative,
-    characterNames,
-    messageLength: session.message_length,
-    playerAddressMode,
-    previousOpeningNames: previousOpeningName ? [previousOpeningName] : [],
-    avoidOpeningNames: characterNames,
-    replyLanguage: turnReplyLanguage?.code,
-  })
+  const proseHygieneIssues = [
+    ...validateProseHygiene({
+      // Hygiene audits the prose that streamed, native, on every save (§4).
+      narrative: nativeNarrative,
+      characterNames,
+      messageLength: session.message_length,
+      playerAddressMode,
+      previousOpeningNames: previousOpeningName ? [previousOpeningName] : [],
+      avoidOpeningNames: characterNames,
+      replyLanguage: turnReplyLanguage?.code,
+    }),
+    // The person test reads ENGLISH only: the reply on an English save, the
+    // hidden English copy otherwise (a rejected copy is null, so no check).
+    ...narrationPersonIssues({
+      englishNarrative: witnessLanguage ? acceptedWitness?.prose ?? null : nativeNarrative,
+      playerAddressMode,
+    }),
+  ]
 
   const persistedDeceasedKeys = new Set(packet.deceasedCharacterNames.map((name) => normalizeEntityName(name)))
   // Places are a separate graph type from people. Keep their names available to
